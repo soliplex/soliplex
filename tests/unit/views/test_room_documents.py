@@ -383,7 +383,24 @@ async def test_get_room_document_boxes_bad_chunk_ids(hr_klass, chunk_ids):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("context_refs", ["not json", '{"a": 1}', "[1]"])
+@pytest.mark.parametrize(
+    "context_refs",
+    [
+        "not json",
+        "null",
+        "#/texts/0",
+        "[1]",
+        '{"a": 1}',
+        '["#/body"]',
+        '["#/groups/0"]',
+        '["#/pages/9"]',
+        '["#/bogus/9"]',
+        '["#"]',
+        '["not-a-ref"]',
+        '["#/origin/0"]',
+        '["#/texts/0", "#/body"]',
+    ],
+)
 async def test_get_room_document_boxes_bad_context_refs(
     hr_klass, context_refs
 ):
@@ -483,10 +500,7 @@ async def test_get_room_document_boxes(hr_klass, audit_records):
                 "#/texts/1",
                 "#/texts/2",
                 "#/texts/3",
-                "#/bogus/9",
                 "#/texts/99",
-                "#",
-                "not-a-ref",
             ]
         ),
         database=DATABASE,

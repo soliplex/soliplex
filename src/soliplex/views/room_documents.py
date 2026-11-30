@@ -3,11 +3,11 @@
 import asyncio
 import json
 import pathlib
+import re
 import typing
 from urllib import parse as url_parse
 
 import fastapi
-import pydantic
 from docling_core.types.doc import base as docling_base
 from docling_core.types.doc import document as docling_document
 from fastapi import responses
@@ -155,23 +155,17 @@ async def get_room_document_file(
 def _provenances(docling_doc, refs: list[str]):
     """Yield the provenance of each item 'refs' name, in order
 
-    Refs that resolve to no item, and items without provenance, are
-    skipped, as haiku.rag's own resolver skips them.  A ref the client sent
-    can be malformed ('ValidationError') or well-formed and still name no
-    item: 'resolve' then raises 'IndexError' ('#/texts/99'),
-    'AttributeError' ('#/bogus/0') or 'RuntimeError' ('#').
+    Anchor refs are directly from 'haiku-rag'.
+
+    Context ref syntax was validated by `_parse_context_refs`.
+
+    Well-formed refs can still have invalid indexes: skip them.
     """
     for ref in refs:
+        ref_item = docling_document.RefItem.model_validate({"$ref": ref})
         try:
-            item = docling_document.RefItem.model_validate(
-                {"$ref": ref}
-            ).resolve(docling_doc)
-        except (
-            pydantic.ValidationError,
-            IndexError,
-            AttributeError,
-            RuntimeError,
-        ):
+            item = ref_item.resolve(docling_doc)
+        except IndexError:
             pass
         else:
             yield from getattr(item, "prov", None) or []
@@ -251,6 +245,21 @@ async def _page_heights(owner, document_id: str, docling_doc, pages: set[int]):
     return heights
 
 
+# Collections within a docling document whose items have 'prov' fields
+_DOCLING_COLLECTIONS_WITH_PROV = [
+    "texts",
+    "tables",
+    "pictures",
+    "key_value_items",
+    "form_items",
+    "field_regions",
+    "field_items",
+]
+_DOCLING_DOCUMENT_ITEM_REF = re.compile(
+    rf"#/({'|'.join(_DOCLING_COLLECTIONS_WITH_PROV)})/\d+"
+)
+
+
 def _parse_context_refs(context_refs: str | None) -> list[str]:
     if not context_refs:
         return []
@@ -261,14 +270,15 @@ def _parse_context_refs(context_refs: str | None) -> list[str]:
         parsed = None
 
     if not isinstance(parsed, list) or not all(
-        isinstance(ref, str) for ref in parsed
+        isinstance(ref, str) and _DOCLING_DOCUMENT_ITEM_REF.fullmatch(ref)
+        for ref in parsed
     ):
         raise fastapi.HTTPException(
             status_code=422,
             detail=loggers.ROOM_INVALID_CONTEXT_REFS,
         )
 
-    return parsed
+    return list(dict.fromkeys(parsed))
 
 
 async def _cited_chunks(rag, document_id, chunk_ids, database):
@@ -356,25 +366,23 @@ async def get_room_document_boxes(
                 if stored is not None:
                     docling_doc = stored.get_docling_document()
 
-                anchor_refs = list(
-                    dict.fromkeys(
+                if docling_doc is not None:
+                    anchor_refs = dict.fromkeys(
                         ref
                         for chunk in chunks
                         for ref in chunk.get_chunk_metadata().doc_item_refs
                     )
-                )
-                anchor_refs_set = set(anchor_refs)
-                context_refs_only = [
-                    ref for ref in refs if ref not in anchor_refs_set
-                ]
+                    context_refs_only = [
+                        ref for ref in refs if ref not in anchor_refs
+                    ]
 
-                if docling_doc is not None:
                     page_heights = await _page_heights(
                         owner,
                         document_id,
                         docling_doc,
                         _top_left_pages(
-                            docling_doc, anchor_refs + context_refs_only
+                            docling_doc,
+                            [*anchor_refs, *context_refs_only],
                         ),
                     )
 
@@ -408,6 +416,6 @@ async def get_room_document_boxes(
         source=source,
         database=chunks_database,
         document_id=document_id,
-        anchor=_item_boxes(docling_doc, anchor_refs, page_heights),
+        anchor=_item_boxes(docling_doc, [*anchor_refs], page_heights),
         context=_item_boxes(docling_doc, context_refs_only, page_heights),
     )
