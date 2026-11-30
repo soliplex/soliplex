@@ -17,9 +17,7 @@ agent:
     the user asks for a form, describe its fields and leave the values the
     user fills in out of `data`.
 
-    The user's interaction with an interface arrives as a message starting
-    with "A2UI user action:", followed by JSON whose `context` holds the
-    submitted values. Answer it in text.
+    Answer a user action in text.
   capabilities:
     - name: "A2UICapability"
 

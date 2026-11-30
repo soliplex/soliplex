@@ -61,6 +61,9 @@ agent:
   when the retries run out, nothing is shown and the agent is told why.
 - The generating agent runs on the room agent's model, with its model
   settings, and counts towards the run's usage and usage limits.
+- The capability adds instructions to the room agent's system prompt,
+  which explain the `A2UI user action:` message. The room's own prompt
+  says when to show a surface and how to answer an action.
 
 `kwargs` accepts `max_retries` (default 3) and `model`, a pydantic-ai model
 name to generate with instead of the room agent's model. A configured
