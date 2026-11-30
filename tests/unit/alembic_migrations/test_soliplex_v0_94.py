@@ -8,6 +8,7 @@ offline ('--sql') mode emits.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 
@@ -82,7 +83,7 @@ def previous_agui(agui_path):
 
 
 def _event_ids(agui_path) -> set[int]:
-    with sqlite3.connect(agui_path) as connection:
+    with contextlib.closing(sqlite3.connect(agui_path)) as connection:
         rows = connection.execute("SELECT id_ FROM run_event").fetchall()
 
     return {event_id for (event_id,) in rows}
@@ -104,7 +105,7 @@ def test_upgrade_agui_offline_deletes_thinking_events(
     )
     script = (tmp_path / f"{AGUI}.sql").read_text(encoding="utf-8")
 
-    with sqlite3.connect(agui_path) as connection:
+    with contextlib.closing(sqlite3.connect(agui_path)) as connection:
         connection.executescript(script)
 
     assert _event_ids(agui_path) == KEPT
