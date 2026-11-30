@@ -121,6 +121,78 @@ async def _get_file(rags, **kwargs):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "database, held_in, exp_asked",
+    [
+        (None, "other", ["other"]),
+        (None, DATABASE, ["other", DATABASE]),
+        (DATABASE, DATABASE, [DATABASE]),
+    ],
+)
+async def test__find_document(database, held_in, exp_asked):
+    document = _document("file:///notes.pdf")
+    rag = _rag(
+        names=("other", DATABASE),
+        documents={(held_in, DOCUMENT_ID): document},
+    )
+
+    found, covered = await room_documents_views._find_document(
+        rag, DOCUMENT_ID, database
+    )
+
+    assert found is document
+    assert covered == held_in
+    assert [
+        call.kwargs["source"]
+        for call in rag.get_document_by_id.await_args_list
+    ] == exp_asked
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "database, held_in, exp_asked",
+    [
+        (None, "elsewhere", ["other", DATABASE]),
+        ("other", DATABASE, ["other"]),
+        ("elsewhere", DATABASE, []),
+    ],
+)
+async def test__find_document_miss(database, held_in, exp_asked):
+    rag = _rag(
+        names=("other", DATABASE),
+        documents={(held_in, DOCUMENT_ID): _document("file:///notes.pdf")},
+    )
+
+    found = await room_documents_views._find_document(
+        rag, DOCUMENT_ID, database
+    )
+
+    assert found == (None, None)
+    assert [
+        call.kwargs["source"]
+        for call in rag.get_document_by_id.await_args_list
+    ] == exp_asked
+
+
+@pytest.mark.parametrize(
+    "uri, expected",
+    [
+        ("https://example.com/reports/q3%20notes.pdf?v=2", "q3 notes.pdf"),
+        ("s3://bucket/scans/notes.pdf", "notes.pdf"),
+        ("https://example.com/", f"{DOCUMENT_ID}.pdf"),
+        ("", f"{DOCUMENT_ID}.pdf"),
+        (None, f"{DOCUMENT_ID}.pdf"),
+    ],
+)
+def test__download_name(uri, expected):
+    document = _document(uri)
+
+    name = room_documents_views._download_name(document)
+
+    assert name == expected
+
+
+@pytest.mark.anyio
 async def test_get_room_document_file_unknown_room(hr_klass, audit_records):
     deps = _deps(w_room=False)
 
@@ -197,27 +269,6 @@ async def test_get_room_document_file(hr_klass, audit_records, w_federated):
     assert record.result_refs == [uri]
     deps["the_logger"].debug.assert_called_once_with(
         loggers.ROOM_GET_DOCUMENT_FILE
-    )
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "uri, expected",
-    [
-        ("https://example.com/reports/q3%20notes.pdf?v=2", "q3%20notes.pdf"),
-        ("s3://bucket/scans/notes.pdf", "notes.pdf"),
-        ("https://example.com/", f"{DOCUMENT_ID}.pdf"),
-        ("", f"{DOCUMENT_ID}.pdf"),
-    ],
-)
-async def test_get_room_document_file_download_name(hr_klass, uri, expected):
-    rag, _ = _file_rag(PDF_BYTES, uri=uri)
-    _use(hr_klass, [rag])
-
-    response = await _get_file([rag])
-
-    assert response.headers["content-disposition"] == (
-        f"inline; filename*=UTF-8''{expected}"
     )
 
 
@@ -372,17 +423,126 @@ async def _get_boxes(rags, **kwargs):
     )
 
 
+@pytest.mark.parametrize(
+    "refs, exp_provs",
+    [
+        (["#/texts/1", "#/texts/0"], [(1, 0), (0, 0), (0, 1)]),
+        (["#/texts/99"], []),
+        (["#/texts/2"], []),
+        (["#/body"], []),
+    ],
+)
+def test__provenances(refs, exp_provs):
+    docling_doc = _docling(
+        (1, _bbox(10, 700, 300, 650)),
+        (2, _bbox(10, 500, 300, 450)),
+    )
+    docling_doc.texts[0].prov.append(
+        docling_document.ProvenanceItem(
+            page_no=3, bbox=_bbox(10, 300, 300, 250), charspan=(0, 4)
+        )
+    )
+    expected = [docling_doc.texts[i].prov[j] for i, j in exp_provs]
+
+    provs = list(room_documents_views._provenances(docling_doc, refs))
+
+    assert provs == expected
+
+
+@pytest.mark.parametrize(
+    "refs, expected",
+    [
+        (["#/texts/0"], set()),
+        (["#/texts/0", "#/texts/1"], {2}),
+        (["#/texts/0", "#/texts/1", "#/texts/2", "#/texts/3"], {2, 3}),
+    ],
+)
+def test__top_left_pages(refs, expected):
+    top_left = docling_base.CoordOrigin.TOPLEFT
+    docling_doc = _docling(
+        (1, _bbox(10, 700, 300, 650)),
+        (2, _bbox(10, 100, 300, 150, top_left)),
+        (3, _bbox(10, 100, 300, 150, top_left)),
+        (2, _bbox(10, 200, 300, 250, top_left)),
+    )
+
+    pages = room_documents_views._top_left_pages(docling_doc, refs)
+
+    assert pages == expected
+
+
+def test__item_boxes():
+    top_left = docling_base.CoordOrigin.TOPLEFT
+    docling_doc = _docling(
+        (1, _bbox(10, 700, 300, 650)),
+        (2, _bbox(10, 100, 300, 150, top_left)),
+        (3, _bbox(10, 100, 300, 150, top_left)),  # page height unknown
+    )
+    refs = ["#/texts/2", "#/texts/1", "#/texts/0"]
+
+    boxes = room_documents_views._item_boxes(docling_doc, refs, {2: 800})
+
+    assert boxes == [
+        models.PassageBox(page=2, left=10, top=700, right=300, bottom=650),
+        models.PassageBox(page=1, left=10, top=700, right=300, bottom=650),
+    ]
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("chunk_ids", [[], [f"c{i}" for i in range(51)]])
-async def test_get_room_document_boxes_bad_chunk_ids(hr_klass, chunk_ids):
-    with pytest.raises(fastapi.HTTPException) as exc:
-        await _get_boxes([], chunk_ids=chunk_ids)
+@pytest.mark.parametrize(
+    "structure, original, expected, exp_loaded",
+    [
+        ({1: 800, 2: 600, 3: 400}, None, {1: 800, 2: 600, 3: 400}, 0),
+        ({}, None, {}, 1),
+        ({1: 700}, _pdf(800, 600), {1: 700, 2: 600}, 1),
+    ],
+    # Each '_pdf' carries a random file ID: name the cases, so that every
+    # xdist worker collects the same test IDs
+    ids=["from_structure", "from_neither", "from_both"],
+)
+async def test__page_heights(structure, original, expected, exp_loaded):
+    docling_doc = docling_document.DoclingDocument(name="notes")
+    _size_pages(docling_doc, structure)
+    owner = _owner(docling_doc, original=original)
 
-    assert exc.value.status_code == 422
-    assert exc.value.detail == loggers.ROOM_INVALID_CHUNK_IDS
+    heights = await room_documents_views._page_heights(
+        owner, DOCUMENT_ID, docling_doc, {1, 2, 3}
+    )
+
+    assert heights == expected
+    get_original = owner.document_repository.get_original
+    assert get_original.await_count == exp_loaded
 
 
-@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "context_refs, expected",
+    [
+        (None, []),
+        ("", []),
+        ("[]", []),
+        (
+            '["#/texts/1", "#/tables/0", "#/texts/1"]',
+            ["#/texts/1", "#/tables/0"],
+        ),
+        (
+            '["#/pictures/0", "#/key_value_items/1", "#/form_items/2",'
+            ' "#/field_regions/3", "#/field_items/4"]',
+            [
+                "#/pictures/0",
+                "#/key_value_items/1",
+                "#/form_items/2",
+                "#/field_regions/3",
+                "#/field_items/4",
+            ],
+        ),
+    ],
+)
+def test__parse_context_refs(context_refs, expected):
+    refs = room_documents_views._parse_context_refs(context_refs)
+
+    assert refs == expected
+
+
 @pytest.mark.parametrize(
     "context_refs",
     [
@@ -401,11 +561,69 @@ async def test_get_room_document_boxes_bad_chunk_ids(hr_klass, chunk_ids):
         '["#/texts/0", "#/body"]',
     ],
 )
-async def test_get_room_document_boxes_bad_context_refs(
-    hr_klass, context_refs
-):
+def test__parse_context_refs_invalid(context_refs):
     with pytest.raises(fastapi.HTTPException) as exc:
-        await _get_boxes([], chunk_ids=["c1"], context_refs=context_refs)
+        room_documents_views._parse_context_refs(context_refs)
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == loggers.ROOM_INVALID_CONTEXT_REFS
+
+
+@pytest.mark.anyio
+async def test__cited_chunks():
+    chunks = [_chunk("c1", []), _chunk("c2", [])]
+    rag = _rag(
+        names=("other", DATABASE),
+        chunks={(DATABASE, chunk.id): chunk for chunk in chunks},
+    )
+
+    found = await room_documents_views._cited_chunks(
+        rag, DOCUMENT_ID, ["c1", "c2"], None
+    )
+
+    assert found == (chunks, DATABASE)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        {},  # the first chunk is unknown
+        {(DATABASE, "c1"): _chunk("c1", [])},  # the second is unknown
+        {  # the second is in another database than the first
+            (DATABASE, "c1"): _chunk("c1", []),
+            ("other", "c2"): _chunk("c2", []),
+        },
+        {  # the second belongs to another document
+            (DATABASE, "c1"): _chunk("c1", []),
+            (DATABASE, "c2"): _chunk("c2", [], document_id="doc-2"),
+        },
+    ],
+)
+async def test__cited_chunks_miss(chunks):
+    rag = _rag(names=("other", DATABASE), chunks=chunks)
+
+    found = await room_documents_views._cited_chunks(
+        rag, DOCUMENT_ID, ["c1", "c2"], None
+    )
+
+    assert found == (None, None)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("chunk_ids", [[], [f"c{i}" for i in range(51)]])
+async def test_get_room_document_boxes_bad_chunk_ids(hr_klass, chunk_ids):
+    with pytest.raises(fastapi.HTTPException) as exc:
+        await _get_boxes([], chunk_ids=chunk_ids)
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == loggers.ROOM_INVALID_CHUNK_IDS
+
+
+@pytest.mark.anyio
+async def test_get_room_document_boxes_bad_context_refs(hr_klass):
+    with pytest.raises(fastapi.HTTPException) as exc:
+        await _get_boxes([], chunk_ids=["c1"], context_refs="not json")
 
     assert exc.value.status_code == 422
     assert exc.value.detail == loggers.ROOM_INVALID_CONTEXT_REFS
@@ -429,18 +647,8 @@ async def test_get_room_document_boxes_unknown_room(hr_klass):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "chunks",
-    [
-        [],  # the first chunk is unknown
-        [_chunk("c1", [])],  # the second is unknown
-        [_chunk("c1", []), _chunk("c2", [], document_id="doc-2")],
-    ],
-)
-async def test_get_room_document_boxes_unknown_chunks(
-    hr_klass, audit_records, chunks
-):
-    rag = _boxes_rag(chunks, _owner(None))
+async def test_get_room_document_boxes_unknown_chunks(hr_klass, audit_records):
+    rag = _boxes_rag([_chunk("c1", [])], _owner(None))
     _use(hr_klass, [rag])
 
     with pytest.raises(fastapi.HTTPException) as exc:
