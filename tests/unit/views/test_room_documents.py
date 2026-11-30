@@ -488,6 +488,36 @@ def test__item_boxes():
     ]
 
 
+@pytest.mark.parametrize(
+    "bbox, page_heights, expected",
+    [
+        (
+            _bbox(10, 700, 300, 650),
+            {},
+            {"page": 2, "left": 10, "top": 700, "right": 300, "bottom": 650},
+        ),
+        (
+            _bbox(10, 100, 300, 150, docling_base.CoordOrigin.TOPLEFT),
+            {1: 600, 2: 800},
+            {"page": 2, "left": 10, "top": 700, "right": 300, "bottom": 650},
+        ),
+        (
+            _bbox(10, 100, 300, 150, docling_base.CoordOrigin.TOPLEFT),
+            {1: 600},
+            None,
+        ),
+    ],
+)
+def test__prov_box(bbox, page_heights, expected):
+    prov = docling_document.ProvenanceItem(
+        page_no=2, bbox=bbox, charspan=(0, 4)
+    )
+
+    box = room_documents_views._prov_box(prov, page_heights)
+
+    assert box == expected
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "structure, original, expected, exp_loaded",
@@ -766,8 +796,133 @@ def _prov(page_no, bbox, charspan=(0, 0)):
     )
 
 
+def _table_data():
+    return docling_document.TableData(
+        num_rows=1,
+        num_cols=1,
+        table_cells=[
+            docling_document.TableCell(
+                text="cell",
+                start_row_offset_idx=0,
+                end_row_offset_idx=1,
+                start_col_offset_idx=0,
+                end_col_offset_idx=1,
+            )
+        ],
+    )
+
+
+def test__text_parts():
+    doc = docling_document.DoclingDocument(name="notes")
+    labels = docling_labels.DocItemLabel
+    header = doc.add_text(
+        label=labels.PAGE_HEADER,
+        text="Field notes",
+        prov=_prov(1, _bbox(10, 790, 100, 780)),
+        content_layer=docling_document.ContentLayer.FURNITURE,
+    )
+    heading = doc.add_heading(
+        text="Chunking", prov=_prov(1, _bbox(10, 760, 200, 740))
+    )
+    # One page: its 'text', not its 'orig'
+    body = doc.add_text(
+        label=labels.TEXT,
+        text="cleaned",
+        orig="clean-\ned",
+        prov=_prov(1, _bbox(10, 700, 300, 650), (0, 9)),
+    )
+
+    parts = list(room_documents_views._text_parts(doc))
+
+    assert parts == [
+        (header.prov[0], "page_header", "Field notes"),
+        (heading.prov[0], "section_header", "Chunking"),
+        (body.prov[0], "text", "cleaned"),
+    ]
+
+
+def test__text_parts_nothing_to_show():
+    doc = docling_document.DoclingDocument(name="notes")
+    labels = docling_labels.DocItemLabel
+    doc.add_text(label=labels.TEXT, text="no prov")
+    doc.add_text(
+        label=labels.TEXT,
+        text="   ",
+        prov=_prov(1, _bbox(10, 640, 300, 600)),
+    )
+    doc.add_picture(prov=_prov(1, _bbox(10, 590, 300, 400)))
+
+    parts = list(room_documents_views._text_parts(doc))
+
+    assert parts == []
+
+
+def test__text_parts_table():
+    doc = docling_document.DoclingDocument(name="notes")
+    table = doc.add_table(
+        data=_table_data(), prov=_prov(2, _bbox(10, 390, 300, 300))
+    )
+    table.prov.append(_prov(3, _bbox(10, 790, 300, 700)))
+
+    parts = list(room_documents_views._text_parts(doc))
+
+    assert parts == [(table.prov[0], "table", "| cell   |\n|--------|")]
+
+
+@pytest.mark.parametrize(
+    "text, orig, spans, exp_parts",
+    [
+        (  # the spans index 'orig', which 'text' has dehyphenated
+            "first half second half",
+            "first half sec-\nond half",
+            [(0, 11), (11, 24)],
+            [(0, "first half "), (1, "sec-\nond half")],
+        ),
+        (  # no span set: the whole text, once, on its first page
+            "whole text",
+            "whole text",
+            [(0, 0), (0, 0)],
+            [(0, "whole text")],
+        ),
+        (  # one span set: its page only
+            "spanned",
+            "spanned",
+            [(0, 7), (0, 0)],
+            [(0, "spanned")],
+        ),
+        (  # a blank part: nothing on its page
+            "first",
+            "first\n   ",
+            [(0, 5), (5, 9)],
+            [(0, "first")],
+        ),
+    ],
+)
+def test__text_parts_spanning_pages(text, orig, spans, exp_parts):
+    doc = docling_document.DoclingDocument(name="notes")
+    provs = [
+        _prov(page_no, _bbox(10, 700, 300, 650), span)
+        for page_no, span in enumerate(spans, start=1)
+    ]
+    item = doc.add_text(
+        label=docling_labels.DocItemLabel.TEXT,
+        text=text,
+        orig=orig,
+        prov=provs[0],
+    )
+    item.prov.extend(provs[1:])
+    expected = [(item.prov[index], "text", part) for index, part in exp_parts]
+
+    parts = list(room_documents_views._text_parts(doc))
+
+    assert parts == expected
+
+
 def _ocr_docling():
-    """Return a document with one of each kind of item the route meets"""
+    """Return a document whose text runs over three pages
+
+    The last page's box has a top-left origin.
+    """
     doc = docling_document.DoclingDocument(name="notes")
     labels = docling_labels.DocItemLabel
     doc.add_text(
@@ -777,53 +932,13 @@ def _ocr_docling():
         content_layer=docling_document.ContentLayer.FURNITURE,
     )
     doc.add_heading(text="Chunking", prov=_prov(1, _bbox(10, 760, 200, 740)))
-    # The spans index 'orig', which docling's 'text' has dehyphenated
     spanning = doc.add_text(
         label=labels.TEXT,
         text="first half second half",
-        orig="first half sec-\nond half",
         prov=_prov(1, _bbox(10, 100, 300, 50), (0, 11)),
     )
-    spanning.prov.append(_prov(2, _bbox(10, 700, 300, 650), (11, 24)))
-    # No span set: the whole text, once, on its first page
-    unsplit = doc.add_text(
-        label=labels.TEXT,
-        text="whole text",
-        prov=_prov(1, _bbox(10, 40, 300, 20)),
-    )
-    unsplit.prov.append(_prov(2, _bbox(10, 790, 300, 760)))
-    # One span set: its page only
-    partly = doc.add_text(
-        label=labels.TEXT,
-        text="spanned",
-        prov=_prov(1, _bbox(10, 15, 300, 5), (0, 7)),
-    )
-    partly.prov.append(_prov(2, _bbox(10, 750, 300, 745)))
-    doc.add_text(
-        label=labels.TEXT,
-        text="   ",  # nothing to show
-        prov=_prov(2, _bbox(10, 640, 300, 600)),
-    )
-    doc.add_text(label=labels.TEXT, text="no prov")
-    doc.add_picture(prov=_prov(2, _bbox(10, 590, 300, 400)))
-    # Spanning pages: its Markdown, once, on its first page
-    table = doc.add_table(
-        data=docling_document.TableData(
-            num_rows=1,
-            num_cols=1,
-            table_cells=[
-                docling_document.TableCell(
-                    text="cell",
-                    start_row_offset_idx=0,
-                    end_row_offset_idx=1,
-                    start_col_offset_idx=0,
-                    end_col_offset_idx=1,
-                )
-            ],
-        ),
-        prov=_prov(2, _bbox(10, 390, 300, 300)),
-    )
-    table.prov.append(_prov(3, _bbox(10, 790, 300, 700)))
+    spanning.prov.append(_prov(2, _bbox(10, 700, 300, 650), (11, 22)))
+    doc.add_table(data=_table_data(), prov=_prov(2, _bbox(10, 390, 300, 300)))
     doc.add_text(
         label=labels.TEXT,
         text="top left",
@@ -951,9 +1066,7 @@ async def test_get_room_document_text(hr_klass, audit_records, sizes_from):
         block(1, (10, 790, 100, 780), "Field notes", "page_header"),
         block(1, (10, 760, 200, 740), "Chunking", "section_header"),
         block(1, (10, 100, 300, 50), "first half "),
-        block(2, (10, 700, 300, 650), "sec-\nond half"),
-        block(1, (10, 40, 300, 20), "whole text"),
-        block(1, (10, 15, 300, 5), "spanned"),
+        block(2, (10, 700, 300, 650), "second half"),
         block(2, (10, 390, 300, 300), "| cell   |\n|--------|", "table"),
     ]
 
