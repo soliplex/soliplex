@@ -1,10 +1,66 @@
 import os
+import re
 import typing
 
 from starlette import responses
 from starlette import types as starlette_types
 
 CHUNKSIZE = 2**16  # 64k
+
+# A position over 18 digits (an exabyte) voids the whole header rather
+# than reaching 'int', which refuses strings over 4300 digits by default:
+# RFC 9110 §14.1.2 requires guarding against such numerals.
+_BYTE_RANGE = re.compile(r"bytes=(\d{0,18})-(\d{0,18})")
+
+
+class UnsatisfiableRange(ValueError):
+    """A valid 'Range' header RFC 9110 §14.1.2 calls unsatisfiable"""
+
+
+def parse_range(header: str | None, size: int) -> tuple[int, int] | None:
+    """Return the inclusive '(start, end)' a 'Range' header selects
+
+    'None' means serve the whole file: no header; one this parser does
+    not read as a single byte range (it accepts only lower-case 'bytes=',
+    no whitespace, one range, positions of at most 18 digits, and a last
+    position no smaller than the first); or a non-zero suffix range of an
+    empty file. RFC 9110 §14.2 lets a server ignore any 'Range'.
+
+    Raises 'UnsatisfiableRange' for a range it reads but RFC 9110
+    §14.1.2 calls unsatisfiable: a zero-length suffix, or a first
+    position at or past 'size'.
+    """
+    match = _BYTE_RANGE.fullmatch(header or "")
+
+    if match is None:
+        return None
+
+    first, last = match.groups()
+
+    if not first:
+        if not last:
+            return None
+
+        suffix_length = int(last)
+
+        if suffix_length == 0:
+            raise UnsatisfiableRange(header)
+
+        if size == 0:
+            return None
+
+        return max(size - suffix_length, 0), size - 1
+
+    start = int(first)
+
+    if last and int(last) < start:
+        return None
+
+    if start >= size:
+        raise UnsatisfiableRange(header)
+
+    end = min(int(last), size - 1) if last else size - 1
+    return start, end
 
 
 def _read_at_most(file: typing.BinaryIO, size: int):

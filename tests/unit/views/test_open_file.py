@@ -58,6 +58,60 @@ def _body(sent):
     )
 
 
+@pytest.mark.parametrize(
+    "w_header, expected",
+    [
+        (None, None),
+        ("bytes=0-0", (0, 0)),
+        ("bytes=0-9", (0, 9)),
+        ("bytes=0-99", (0, 99)),
+        ("bytes=99-99", (99, 99)),
+        ("bytes=99-", (99, 99)),
+        ("bytes=-1", (99, 99)),
+        ("bytes=90-", (90, 99)),
+        ("bytes=-10", (90, 99)),
+        ("bytes=-500", (0, 99)),
+        ("bytes=0-500", (0, 99)),
+        ("bytes=5-2", None),
+        ("bytes=abc", None),
+        ("bytes=-", None),
+        ("items=0-1", None),
+        ("bytes=0-1,5-9", None),
+        ("Bytes=0-9", None),
+        ("bytes= 0-9", None),
+        pytest.param("bytes=0-" + "9" * 18, (0, 99), id="18-digit-last"),
+        pytest.param("bytes=0-" + "9" * 19, None, id="19-digit-last"),
+        pytest.param("bytes=" + "9" * 19 + "-", None, id="19-digit-first"),
+        # Past the default 4300-digit limit of 'int'
+        pytest.param("bytes=" + "9" * 5000 + "-", None, id="huge-first"),
+        pytest.param("bytes=0-" + "9" * 5000, None, id="huge-last"),
+    ],
+)
+def test_parse_range(w_header, expected):
+    assert open_file.parse_range(w_header, 100) == expected
+
+
+def test_parse_range_suffix_of_empty_file():
+    # RFC 9110 §14.1.2 calls it satisfiable, but no 206 can describe it;
+    # §14.2 lets a server ignore a Range on an empty representation
+    assert open_file.parse_range("bytes=-10", 0) is None
+
+
+@pytest.mark.parametrize(
+    "w_header, w_size",
+    [
+        ("bytes=100-", 100),
+        ("bytes=-0", 100),
+        ("bytes=0-", 0),
+        ("bytes=-0", 0),
+        pytest.param("bytes=" + "9" * 18 + "-", 100, id="18-digit-first"),
+    ],
+)
+def test_parse_range_unsatisfiable(w_header, w_size):
+    with pytest.raises(open_file.UnsatisfiableRange):
+        open_file.parse_range(w_header, w_size)
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("w_spec_version", ["2.0", "2.4"])
 async def test_openfileresponse_sends_file(file_path, w_spec_version):
