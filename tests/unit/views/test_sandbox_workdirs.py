@@ -5,6 +5,7 @@ import pathlib
 import uuid
 from unittest import mock
 
+import _test_asgi
 import fastapi
 import pytest
 
@@ -362,6 +363,14 @@ def test__disposition(w_name, expected):
         ),
     ],
 )
+@pytest.mark.parametrize(
+    "w_range, exp_status, exp_slice, exp_content_range",
+    [
+        (None, 200, slice(None), None),
+        ("bytes=10-19", 206, slice(10, 20), "bytes 10-19/{size}"),
+        ("bytes=999-", 416, slice(0, 0), "bytes */{size}"),
+    ],
+)
 @mock.patch("soliplex.views.agui._check_thread_ownership")
 async def test_get_workdirs_room_thread_filename(
     cto,
@@ -369,6 +378,10 @@ async def test_get_workdirs_room_thread_filename(
     sandbox_path,
     w_sandbox_path,
     expectation,
+    w_range,
+    exp_status,
+    exp_slice,
+    exp_content_range,
 ):
     sandbox_workdirs_path = sandbox_path / "workdirs"
     workdir_path = sandbox_workdirs_path / TEST_ROOM_ID / TEST_THREAD_ID_STR
@@ -407,16 +420,27 @@ async def test_get_workdirs_room_thread_filename(
     if expected is None:
         assert isinstance(found, open_file.OpenFileResponse)
 
-        with found.file:
-            assert found.file.read() == file_path.read_bytes()
+        request_headers = [] if w_range is None else [("range", w_range)]
+        status, headers, body = await _test_asgi.get(found, request_headers)
 
-        assert found.headers["content-type"] == "application/octet-stream"
-        assert found.headers["content-length"] == str(file_path.stat().st_size)
+        assert status == exp_status
+        assert body == file_path.read_bytes()[exp_slice]
+        assert headers["content-type"] == "application/octet-stream"
+        assert headers["content-length"] == str(len(body))
+
+        if exp_content_range is None:
+            assert "content-range" not in headers
+        else:
+            size = file_path.stat().st_size
+            assert headers["content-range"] == exp_content_range.format(
+                size=size
+            )
+
         assert (
-            found.headers["content-disposition"]
+            headers["content-disposition"]
             == "attachment; filename*=UTF-8''test_file.txt"
         )
-        assert found.headers["x-content-type-options"] == "nosniff"
+        assert headers["x-content-type-options"] == "nosniff"
 
     cto.assert_awaited_once_with(
         room_id=TEST_ROOM_ID,

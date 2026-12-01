@@ -2,6 +2,8 @@ import os
 import re
 import typing
 
+from starlette import concurrency
+from starlette import datastructures
 from starlette import responses
 from starlette import types as starlette_types
 
@@ -63,8 +65,57 @@ def parse_range(header: str | None, size: int) -> tuple[int, int] | None:
     return start, end
 
 
-def _read_at_most(file: typing.BinaryIO, size: int):
-    remaining = size
+def file_etag(stat_result: os.stat_result) -> str:
+    """Return the 'ETag' for the file 'stat_result' describes
+
+    Sent as strong, though two same-size versions written within one
+    filesystem timestamp tick share it. 'st_ctime_ns', which user space
+    cannot set, catches a same-size rewrite restoring the mtime (e.g.
+    'cp -p', 'tar'); on Windows (CPython 3.13) it is the creation time,
+    which a rewrite keeps, so there such a rewrite keeps the tag too.
+    """
+    return (
+        f'"{stat_result.st_mtime_ns:x}-{stat_result.st_ctime_ns:x}'
+        f'-{stat_result.st_size:x}"'
+    )
+
+
+def _field_value(
+    request_headers: datastructures.Headers,
+    name: str,
+) -> str | None:
+    """Return the value of every field line named 'name', combined
+
+    RFC 9110 §5.3 lets a recipient combine them comma-separated: a list
+    field keeps every member, while a doubled 'Range' no longer parses
+    and a doubled 'If-Range' no longer matches. Each line loses the
+    surrounding spaces and tabs (§5.6.3) which §5.5 excludes from a field
+    value; uvicorn's httptools parser keeps the trailing ones.
+    """
+    lines = [line.strip(" \t") for line in request_headers.getlist(name)]
+    return ", ".join(lines) if lines else None
+
+
+def _matches(field_value: str, etag: str, *, weakly: bool) -> bool:
+    """Whether an 'If-Match' / 'If-None-Match' value names 'etag'
+
+    RFC 9110 §8.8.3.2: weak comparison ignores a 'W/' prefix; strong
+    comparison never matches a weak tag, as 'etag' itself is strong.
+    """
+    if field_value == "*":
+        return True
+
+    tags = (tag.strip() for tag in field_value.split(","))
+
+    if weakly:
+        tags = (tag.removeprefix("W/") for tag in tags)
+
+    return etag in tags
+
+
+def _read_range(file: typing.BinaryIO, start: int, length: int):
+    file.seek(start)
+    remaining = length
 
     while chunk := file.read(min(CHUNKSIZE, remaining)):
         remaining -= len(chunk)
@@ -72,8 +123,14 @@ def _read_at_most(file: typing.BinaryIO, size: int):
 
 
 class OpenFileResponse(responses.StreamingResponse):
-    """Stream at most the first 'stat_result.st_size' bytes of an open
-    file
+    """Stream an open file, or the one byte range a request asks for
+
+    The request's headers decide the response when it is called: an
+    unmatched 'If-Match' gets a 412; a matching 'If-None-Match' a 304;
+    otherwise a 'Range', unless a mismatched 'If-Range' voids it, gets a
+    206 when 'parse_range' resolves it or a 416 when it raises
+    'UnsatisfiableRange'; and anything else a 200 of at most the first
+    'stat_result.st_size' bytes.
 
     When called, the response closes 'file' however the call ends.
     Starlette never closes the body iterator, and skips 'background'
@@ -90,14 +147,11 @@ class OpenFileResponse(responses.StreamingResponse):
         headers: dict[str, str],
         media_type: str,
     ):
-        self.file = file
-        super().__init__(
-            # A file grown after 'stat' must not outrun 'content-length'.
-            _read_at_most(file, stat_result.st_size),
-            headers=headers,
-            media_type=media_type,
-        )
-        self.headers["content-length"] = str(stat_result.st_size)
+        self._file = file
+        self._size = stat_result.st_size
+        super().__init__((), headers=headers, media_type=media_type)
+        self.headers["accept-ranges"] = "bytes"
+        self.headers["etag"] = file_etag(stat_result)
 
     async def __call__(
         self,
@@ -106,9 +160,70 @@ class OpenFileResponse(responses.StreamingResponse):
         send: starlette_types.Send,
     ) -> None:
         try:
+            self._respond_to(datastructures.Headers(scope=scope))
             await super().__call__(scope, receive, send)
         finally:
-            # Safe even mid-read: an anyio cancel waits for Starlette's
-            # 'to_thread.run_sync' read to return, and after a native
-            # 'Task.cancel()' 'close' waits on the buffer's lock.
-            self.file.close()
+            # Safe even mid-read: an anyio cancel waits for the
+            # 'to_thread.run_sync' read in 'iterate_in_threadpool' to
+            # return, and after a native 'Task.cancel()' 'close' waits on
+            # the buffer's lock.
+            self._file.close()
+
+    def _respond_to(self, request_headers: datastructures.Headers) -> None:
+        """Set the status, headers and body the request selects
+
+        The entity-tag preconditions ('If-Match', 'If-None-Match',
+        'If-Range') go in RFC 9110 §13.2.2's order, all before the range:
+        "Range is ignored when a conditional GET would result in a 304
+        (Not Modified) response" (§14.2). 'If-Unmodified-Since' and
+        'If-Modified-Since' are not evaluated: this response publishes no
+        'Last-Modified' for a client to send back.
+        """
+        etag = self.headers["etag"]
+        if_match = _field_value(request_headers, "if-match")
+
+        if if_match is not None and not _matches(if_match, etag, weakly=False):
+            self.status_code = 412
+            self.headers["content-length"] = "0"
+            return
+
+        if_none_match = _field_value(request_headers, "if-none-match")
+
+        if if_none_match is not None and _matches(
+            if_none_match, etag, weakly=True
+        ):
+            self.status_code = 304
+            # RFC 9110 §15.4.5: a 304 should not repeat 'Content-Type'
+            # (§8.3); nor is 'content-length' set for one (§8.6 allows
+            # either).
+            del self.headers["content-type"]
+            return
+
+        if_range = _field_value(request_headers, "if-range")
+
+        if if_range is None or if_range == etag:
+            range_header = _field_value(request_headers, "range")
+        else:
+            range_header = None
+
+        try:
+            selected = parse_range(range_header, self._size)
+        except UnsatisfiableRange:
+            self.status_code = 416
+            self.headers["content-range"] = f"bytes */{self._size}"
+            self.headers["content-length"] = "0"
+            return
+
+        if selected is None:
+            start, end = 0, self._size - 1
+        else:
+            start, end = selected
+            self.status_code = 206
+            self.headers["content-range"] = f"bytes {start}-{end}/{self._size}"
+
+        length = end - start + 1
+        self.headers["content-length"] = str(length)
+        # A file grown after 'stat' must not outrun 'content-length'.
+        self.body_iterator = concurrency.iterate_in_threadpool(
+            _read_range(self._file, start, length)
+        )
