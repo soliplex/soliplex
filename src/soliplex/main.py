@@ -88,6 +88,18 @@ def default_middleware_stack() -> list[config_middleware.MiddlewareConfig]:
                 "allow_credentials": True,
                 "allow_methods": ["*"],
                 "allow_headers": ["*"],
+                # Lets cross-origin range readers such as pdfrx on the
+                # web read a 206's Content-Range, and clients see that a
+                # route serves ranges, its ETag for 'If-Range' and the
+                # download filename.  Named one by one: on a credentialed
+                # request, browsers read '*' here as a header name, not a
+                # wildcard.
+                "expose_headers": [
+                    "Content-Range",
+                    "Accept-Ranges",
+                    "Content-Disposition",
+                    "ETag",
+                ],
             },
         ),
     ]

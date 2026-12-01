@@ -165,7 +165,8 @@ meta:
 # Omit 'middleware_stack' entirely (the default) to get Soliplex's built-in
 # stack: a session middleware wrapping a permissive CORS middleware. Provide
 # your own list to replace that default outright -- include session/CORS
-# yourself if you still want them.
+# yourself if you still want them, with CORS's 'expose_headers' (below) if
+# browsers on other origins read files by range.
 #==========================================================================
 # middleware_stack:
 #   - name: "session"
@@ -177,6 +178,11 @@ meta:
 #       allow_credentials: true
 #       allow_methods: ["*"]
 #       allow_headers: ["*"]
+#       expose_headers:
+#         - "Content-Range"
+#         - "Accept-Ranges"
+#         - "Content-Disposition"
+#         - "ETag"
 
 #==========================================================================
 # FastAPI routers

@@ -3,6 +3,8 @@ import pathlib
 from unittest import mock
 
 import pytest
+from fastapi import responses as fastapi_responses
+from fastapi import testclient as fastapi_testclient
 from fastapi.middleware import cors as fastapi_mw_cors
 from starlette.middleware import sessions as starlette_mw_sessions
 
@@ -127,6 +129,57 @@ def test_default_middleware_stack():
         "allow_credentials": True,
         "allow_methods": ["*"],
         "allow_headers": ["*"],
+        "expose_headers": [
+            "Content-Range",
+            "Accept-Ranges",
+            "Content-Disposition",
+            "ETag",
+        ],
+    }
+
+
+DEFAULT_STACK_INSTALLATION_YAML = """\
+id: "default-stack"
+secrets:
+  - secret_name: "SESSION_MIDDLEWARE_TOKEN"
+    sources:
+      - kind: "random_chars"
+"""
+
+
+def test_default_middleware_stack_exposes_range_headers(tmp_path):
+    (tmp_path / "installation.yaml").write_text(
+        DEFAULT_STACK_INSTALLATION_YAML,
+        encoding="utf-8",
+    )
+    served = tmp_path / "served.txt"
+    served.write_bytes(b"0123456789")
+    app = main.create_app(tmp_path, no_auth_mode=True)
+    app.add_api_route(
+        "/served",
+        lambda: str(served),
+        response_class=fastapi_responses.FileResponse,
+    )
+    client = fastapi_testclient.TestClient(app)
+
+    response = client.get(
+        "/served",
+        headers={"Origin": "https://other.example", "Range": "bytes=2-4"},
+    )
+
+    assert response.status_code == 206
+    assert response.headers["content-range"] == "bytes 2-4/10"
+    exposed = {
+        name.strip().lower()
+        for name in response.headers["access-control-expose-headers"].split(
+            ","
+        )
+    }
+    assert exposed == {
+        "content-range",
+        "accept-ranges",
+        "content-disposition",
+        "etag",
     }
 
 
