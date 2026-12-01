@@ -57,8 +57,11 @@ agent:
   components bind to it with `{"@path": ...}`.
 - Every surface passes `a2ui-core`'s strict validation before it is shown:
   known components with valid properties, unique ids, a `root` component,
-  resolvable child references, no cycles. An invalid layout is retried;
-  when the retries run out, nothing is shown and the agent is told why.
+  resolvable child references, no cycles. It also passes two checks of
+  `soliplex-a2ui`'s own: bindings and function calls use the 1.0 spelling
+  (`@path`, `@call`), and no component has two parents. An invalid layout
+  is retried; when the retries run out, nothing is shown and the agent is
+  told why.
 - The generating agent runs on the room agent's model, with its model
   settings, and counts towards the run's usage and usage limits.
 - The capability adds instructions to the room agent's system prompt,

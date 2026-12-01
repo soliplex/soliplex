@@ -18,6 +18,7 @@ from pydantic_ai import tools as ai_tools
 from pydantic_ai import usage as ai_usage
 from pydantic_ai.models import openai as openai_models
 from pydantic_ai.providers import ollama as ollama_providers
+from soliplex_a2ui import capability as a2ui_capability
 
 from soliplex import agents
 from soliplex.config import agents as config_agents
@@ -111,49 +112,41 @@ async def faux_tool(
 
 def a2ui_name_form_operations(surface_id: str) -> list[dict[str, typing.Any]]:
     """A card asking for a name, with a button sending it back"""
-
-    def op(kind: str, **body) -> dict[str, typing.Any]:
-        return {"version": "1.0", kind: {"surfaceId": surface_id, **body}}
-
-    return [
-        op("createSurface", catalogId=soliplex_a2ui.BASIC_CATALOG_ID),
-        op(
-            "updateComponents",
-            components=[
-                {"id": "root", "component": "Card", "child": "form"},
-                {
-                    "id": "form",
-                    "component": "Column",
-                    "children": ["prompt", "name_field", "submit"],
+    components = [
+        {"id": "root", "component": "Card", "child": "form"},
+        {
+            "id": "form",
+            "component": "Column",
+            "children": ["prompt", "name_field", "submit"],
+        },
+        {
+            "id": "prompt",
+            "component": "Text",
+            "text": "What should I call you?",
+        },
+        {
+            "id": "name_field",
+            "component": "TextField",
+            "label": "Name",
+            "value": {"@path": "/name"},
+        },
+        {
+            "id": "submit",
+            "component": "Button",
+            "child": "submit_label",
+            "variant": "primary",
+            "action": {
+                "event": {
+                    "name": "submit_name",
+                    "context": {"name": {"@path": "/name"}},
                 },
-                {
-                    "id": "prompt",
-                    "component": "Text",
-                    "text": "What should I call you?",
-                },
-                {
-                    "id": "name_field",
-                    "component": "TextField",
-                    "label": "Name",
-                    "value": {"@path": "/name"},
-                },
-                {
-                    "id": "submit",
-                    "component": "Button",
-                    "child": "submit_label",
-                    "variant": "primary",
-                    "action": {
-                        "event": {
-                            "name": "submit_name",
-                            "context": {"name": {"@path": "/name"}},
-                        },
-                    },
-                },
-                {"id": "submit_label", "component": "Text", "text": "Submit"},
-            ],
-        ),
-        op("updateDataModel", path="/", value={"name": ""}),
+            },
+        },
+        {"id": "submit_label", "component": "Text", "text": "Submit"},
     ]
+    return a2ui_capability.surface_operations(
+        surface_id, components, {"name": ""}
+    )
 
 
 async def a2ui_name_form(
