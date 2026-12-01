@@ -3777,7 +3777,7 @@ tui = [
 [[package]]
 name = "soliplex-a2ui"
 version = "0.1.0"
-source = { git = "https://github.com/soliplex/soliplex-a2ui?branch=main#1a1d0f984128bf8c9ab2ba4cd8727caaec284e47" }
+source = { git = "https://github.com/soliplex/soliplex-a2ui?branch=main#3b9121d5410b40487eb063d2ba41dbb06e89071a" }
 dependencies = [
     { name = "a2ui-core" },
     { name = "ag-ui-protocol" },
