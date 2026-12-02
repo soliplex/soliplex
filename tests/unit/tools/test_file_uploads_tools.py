@@ -12,6 +12,10 @@ TEST_ROOM_ID = "test-room-id"
 TEST_THREAD_ID = "test-thread-id"
 TEST_FILENAME = "test.txt"
 BOGUS_FILENAME = "bogus.txt"
+FILENAME_WITH_LEADING_SLASH = object()
+FILENAME_WITH_DOTS = "../escaped.txt"
+FILENAME_WITH_HIDDEN = ".hidden.txt"
+FILENAME_WITH_SUBDIR = "subdir/file.txt"
 FILE_CONTENT_BYTES = "\u00001234\u0345".encode("utf-16")
 FILE_CONTENT_TEXT = "test thread file content"
 
@@ -50,6 +54,13 @@ def rooms_upload_path(uploads_path):
 def threads_upload_path(uploads_path):
     result = uploads_path / "threads"
     return result
+
+
+def _populate_escapes(an_uploads_path):
+    (an_uploads_path / "subdir").mkdir(parents=True, exist_ok=True)
+    (an_uploads_path / FILENAME_WITH_DOTS).write_text("escape with dots")
+    (an_uploads_path / FILENAME_WITH_HIDDEN).write_text("escape with hidden")
+    (an_uploads_path / FILENAME_WITH_SUBDIR).write_text("escape with subdir")
 
 
 @pytest.mark.anyio
@@ -108,41 +119,75 @@ async def test_list_room_file_uploads(
 @pytest.mark.parametrize(
     "w_upload_env, w_room_file, w_contents, expectation",
     [
-        (
+        pytest.param(
             True,
             TEST_FILENAME,
             FILE_CONTENT_BYTES,
             no_error(FILE_CONTENT_BYTES),
+            id="ok-bytes",
         ),
-        (
+        pytest.param(
             True,
             TEST_FILENAME,
             FILE_CONTENT_TEXT,
             no_error(FILE_CONTENT_TEXT),
+            id="ok-text",
         ),
-        (
+        pytest.param(
             True,
             BOGUS_FILENAME,
             None,
             pytest.raises(file_uploads_tools.UploadNotFound),
+            id="bogus",
         ),
-        (
+        pytest.param(
+            True,
+            FILENAME_WITH_LEADING_SLASH,
+            None,
+            pytest.raises(file_uploads_tools.UploadNotFound),
+            id="with-slash",
+        ),
+        pytest.param(
+            True,
+            FILENAME_WITH_DOTS,
+            None,
+            pytest.raises(file_uploads_tools.UploadNotFound),
+            id="with-dots",
+        ),
+        pytest.param(
+            True,
+            FILENAME_WITH_HIDDEN,
+            None,
+            pytest.raises(file_uploads_tools.UploadNotFound),
+            id="with-hidden",
+        ),
+        pytest.param(
+            True,
+            FILENAME_WITH_SUBDIR,
+            None,
+            pytest.raises(file_uploads_tools.UploadNotFound),
+            id="with-subdir",
+        ),
+        pytest.param(
             True,
             None,
             None,
             pytest.raises(file_uploads_tools.UploadsPathNotADirectory),
+            id="no-dir",
         ),
-        (
+        pytest.param(
             False,
             None,
             None,
             pytest.raises(file_uploads_tools.UploadsPathNotConfigured),
+            id="not-configured",
         ),
     ],
 )
 async def test_get_room_file_upload(
     the_installation,
     ctx_w_deps,
+    temp_dir,
     rooms_upload_path,
     w_upload_env,
     w_room_file,
@@ -154,12 +199,18 @@ async def test_get_room_file_upload(
     Args:
       room_id (str, required): UUID of the current AGUI room
     """
+    if w_room_file is FILENAME_WITH_LEADING_SLASH:
+        w_slash = temp_dir / "w_slash.txt"
+        w_slash.write_text("with leading slash")
+        w_room_file = str(w_slash)
+
     if w_upload_env:
         the_installation.rooms_upload_path = rooms_upload_path
 
         if w_room_file is not None:
             room_dir = rooms_upload_path / TEST_ROOM_ID
             room_dir.mkdir(parents=True)
+            _populate_escapes(room_dir)
 
             room_file = room_dir / TEST_FILENAME
             if w_contents is not None:
@@ -254,41 +305,75 @@ async def test_list_thread_file_uploads(
 @pytest.mark.parametrize(
     "w_upload_env, w_thread_file, w_contents, expectation",
     [
-        (
+        pytest.param(
             True,
             TEST_FILENAME,
             FILE_CONTENT_BYTES,
             no_error(FILE_CONTENT_BYTES),
+            id="ok-bytes",
         ),
-        (
+        pytest.param(
             True,
             TEST_FILENAME,
             FILE_CONTENT_TEXT,
             no_error(FILE_CONTENT_TEXT),
+            id="ok-text",
         ),
-        (
+        pytest.param(
             True,
             BOGUS_FILENAME,
             None,
             pytest.raises(file_uploads_tools.UploadNotFound),
+            id="bogus",
         ),
-        (
+        pytest.param(
+            True,
+            FILENAME_WITH_LEADING_SLASH,
+            None,
+            pytest.raises(file_uploads_tools.UploadNotFound),
+            id="with-slash",
+        ),
+        pytest.param(
+            True,
+            FILENAME_WITH_DOTS,
+            None,
+            pytest.raises(file_uploads_tools.UploadNotFound),
+            id="with-dots",
+        ),
+        pytest.param(
+            True,
+            FILENAME_WITH_HIDDEN,
+            None,
+            pytest.raises(file_uploads_tools.UploadNotFound),
+            id="with-hidden",
+        ),
+        pytest.param(
+            True,
+            FILENAME_WITH_SUBDIR,
+            None,
+            pytest.raises(file_uploads_tools.UploadNotFound),
+            id="with-subdir",
+        ),
+        pytest.param(
             True,
             None,
             None,
             pytest.raises(file_uploads_tools.UploadsPathNotADirectory),
+            id="no-dir",
         ),
-        (
+        pytest.param(
             False,
             None,
             None,
             pytest.raises(file_uploads_tools.UploadsPathNotConfigured),
+            id="not-configured",
         ),
     ],
 )
 async def test_get_thread_file_upload(
     the_installation,
     ctx_w_deps,
+    temp_dir,
     threads_upload_path,
     w_upload_env,
     w_thread_file,
@@ -300,12 +385,18 @@ async def test_get_thread_file_upload(
     Args:
       thread_id (str, required): UUID of the current AGUI thread
     """
+    if w_thread_file is FILENAME_WITH_LEADING_SLASH:
+        w_slash = temp_dir / "w_slash.txt"
+        w_slash.write_text("with leading slash")
+        w_thread_file = str(w_slash)
+
     if w_upload_env:
         the_installation.threads_upload_path = threads_upload_path
 
         if w_thread_file is not None:
             thread_dir = threads_upload_path / TEST_THREAD_ID
             thread_dir.mkdir(parents=True)
+            _populate_escapes(thread_dir)
 
             thread_file = thread_dir / TEST_FILENAME
             if w_contents is not None:

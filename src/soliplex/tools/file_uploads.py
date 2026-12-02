@@ -74,9 +74,13 @@ async def get_room_file_upload(
         raise UploadsPathNotADirectory("room", uploads_path)
 
     room_dir = uploads_path / room_id
-    file_path = room_dir / filename
+    file_path = (room_dir / filename).resolve()
 
-    if util.is_hidden_upload_name(filename) or not file_path.exists():
+    if (
+        util.is_hidden_upload_name(filename)
+        or file_path.parent != room_dir
+        or not file_path.exists()
+    ):
         raise UploadNotFound("room", filename)
 
     try:
@@ -129,9 +133,13 @@ async def get_thread_file_upload(
         raise UploadsPathNotADirectory("thread", uploads_path)
 
     thread_dir = uploads_path / thread_id
-    file_path = thread_dir / filename
+    file_path = (thread_dir / filename).resolve()
 
-    if util.is_hidden_upload_name(filename) or not file_path.exists():
+    if (
+        util.is_hidden_upload_name(filename)
+        or file_path.parent != thread_dir
+        or not file_path.exists()
+    ):
         raise UploadNotFound("thread", filename)
 
     try:
