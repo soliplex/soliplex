@@ -242,7 +242,7 @@ def store_upload(source: typing.BinaryIO, target: pathlib.Path):
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
 
     try:
-        with open(os.open(partial, flags, 0o666), "wb") as out:
+        with open(os.open(partial, flags, 0o600), "wb") as out:
             source.seek(0)
             shutil.copyfileobj(source, out, _UPLOAD_COPY_CHUNK_BYTES)
             out.flush()
