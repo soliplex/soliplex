@@ -125,6 +125,8 @@ omit = [
     # exercised by the unit suite.
     "scripts/bootstrap_alembic_version.py",
     "src/soliplex/tui/*",       # the TUI is deliberately untested
+    # Mixed mode (symlinks + posix file modes)
+    "tests/unit/test_util_posix.py",
     # Generated revision scripts. The package's '__init__.py' and
     # 'env.py' are hand-written, and are held to the 100% bar.
     "src/soliplex/alembic_migrations/versions/*",
