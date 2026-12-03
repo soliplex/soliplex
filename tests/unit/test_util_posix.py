@@ -4,13 +4,9 @@ import stat
 from soliplex import util
 from tests import _platform
 
-pytestmark = [
-    _platform.requires_posix_symlinks,
-    _platform.requires_posix_file_modes,
-]
+pytestmark = _platform.requires_posix_symlinks
 
 
-@_platform.requires_posix_symlinks
 def test_upload_files_follows_symlinks(temp_dir):
     shared = temp_dir / "shared.dat"
     shared.write_text("shared")
@@ -24,7 +20,6 @@ def test_upload_files_follows_symlinks(temp_dir):
     assert found == {"linked.dat": expected}
 
 
-@_platform.requires_posix_symlinks
 def test_upload_files_skips_looping_symlink(temp_dir):
     (temp_dir / "loop.dat").symlink_to(temp_dir / "loop.dat")
 
@@ -33,7 +28,6 @@ def test_upload_files_skips_looping_symlink(temp_dir):
     assert found == {}
 
 
-@_platform.requires_posix_symlinks
 def test_store_upload_replaces_symlink_not_target(temp_dir):
     shared = temp_dir / "shared.dat"
     shared.write_bytes(b"shared")
@@ -51,7 +45,7 @@ def test_store_upload_replaces_symlink_not_target(temp_dir):
 
 
 @_platform.requires_posix_file_modes
-def test_store_upload_owner_only(tmp_path):
+def test_store_upload_owner_only(tmp_path):  # pragma: NO COVER
     source = io.BytesIO(b"uploaded")
     target = tmp_path / "target.dat"
 
