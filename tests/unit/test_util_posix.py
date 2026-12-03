@@ -4,6 +4,11 @@ import stat
 from soliplex import util
 from tests import _platform
 
+pytestmark = [
+    _platform.requires_posix_symlinks,
+    _platform.requires_posix_file_modes,
+]
+
 
 @_platform.requires_posix_symlinks
 def test_upload_files_follows_symlinks(temp_dir):
