@@ -260,6 +260,3 @@ name = "ruff"
 type = "exec"
 executable = "ruff"
 options = "check --fix REVISION_SCRIPT_FILENAME"
-
-[tool.uv.sources]
-soliplex-a2ui = { git = "https://github.com/soliplex/soliplex-a2ui", branch = "main" }
