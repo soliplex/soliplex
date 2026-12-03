@@ -1,4 +1,5 @@
 import io
+import stat
 
 from soliplex import util
 from tests import _platform
@@ -41,3 +42,13 @@ def test_store_upload_replaces_symlink_not_target(temp_dir):
     assert not target.is_symlink()
     assert target.read_bytes() == b"uploaded"
     assert shared.read_bytes() == b"shared"
+
+
+@_platform.requires_posix_file_modes
+def test_store_upload_owner_only(tmp_path):  # pragma: NO COVER
+    source = io.BytesIO(b"uploaded")
+    target = tmp_path / "target.dat"
+
+    util.store_upload(source, target)
+
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
