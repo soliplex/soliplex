@@ -1,10 +1,10 @@
 import os
 import pathlib
+import typing
 import urllib.parse as url_parse
 
 import fastapi
 import pydantic
-from fastapi import responses
 
 from soliplex import agui
 from soliplex import authn
@@ -15,6 +15,7 @@ from soliplex import models
 from soliplex import views
 from soliplex.skills import bwrap_sandbox as skills_bwrap_sandbox
 from soliplex.views import agui as soliplex_views_agui
+from soliplex.views import open_file
 from soliplex.views import util as soliplex_views_util
 
 router = fastapi.APIRouter(tags=["uploads"])
@@ -25,8 +26,6 @@ depend_the_room_authz = views.depend_the_room_authz_policy
 depend_the_user_claims = views.depend_the_user_claims
 depend_the_logger = views.depend_the_logger
 
-
-CHUNKSIZE = 2**16  # 64k
 
 # DO NOT SIMPLIFY HERE:
 # This is the RFC 5987 extended-parameter syntax for a
@@ -97,9 +96,12 @@ async def get_workdirs_room_thread(
     )
 
 
-def _open_no_symlinks(workdir_path: pathlib.Path, filename: str):
-    """Return a streaming generator function for 'filename' under
-    'workdir_path', and the file's size
+def _open_no_symlinks(
+    workdir_path: pathlib.Path,
+    filename: str,
+) -> tuple[typing.BinaryIO, os.stat_result]:
+    """Return 'filename' under 'workdir_path' open for reading, which
+    the caller must close, and its stat result
 
     First ensure that it is a regular file, reached through no symlink.
     """
@@ -111,12 +113,8 @@ def _open_no_symlinks(workdir_path: pathlib.Path, filename: str):
             detail=f"No workdir file: {filename}",
         ) from None
 
-    def _stream():  # now owns the fd
-        with os.fdopen(fd, "rb") as fh:
-            while chunk := fh.read(CHUNKSIZE):
-                yield chunk
-
-    return _stream, st.st_size
+    # Own the fd at once, so that closing the file closes it.
+    return os.fdopen(fd, "rb"), st
 
 
 def _disposition(file_path: pathlib.PurePath) -> str:
@@ -139,7 +137,7 @@ async def get_workdirs_room_thread_filename(
     the_room_authz: authz.RoomAuthorizationPolicy = depend_the_room_authz,
     the_user_claims: authn.UserClaims = depend_the_user_claims,
     the_logger: loggers.LogWrapper = depend_the_logger,
-) -> responses.StreamingResponse:
+) -> open_file.OpenFileResponse:
     """Return a file from the thread's sandbox workspace.
 
     In order to prevent an agent-created symlink from exposing a file
@@ -184,22 +182,21 @@ async def get_workdirs_room_thread_filename(
 
     thread_dir = pathlib.Path(workdirs_path) / room_id / thread_id
 
-    streamer, size = _open_no_symlinks(thread_dir, filename)
-
-    stream = streamer()
+    disposition = _disposition(file_path)
+    file, stat_result = _open_no_symlinks(thread_dir, filename)
 
     # Declare one fixed, inert type rather than guessing from the
-    # filename as 'FileResponse' did: the name is chosen by
+    # filename as 'FileResponse' would: the name is chosen by
     # model-authored code, so a guess would hand the browser a
     # content type derived from untrusted input. Together with the
     # 'attachment' disposition and 'nosniff', this makes the browser
     # download the file and never interpret it.
-    return responses.StreamingResponse(
-        stream,
+    return open_file.OpenFileResponse(
+        file,
+        stat_result,
         media_type="application/octet-stream",
         headers={
-            "content-length": str(size),
-            "content-disposition": _disposition(file_path),
+            "content-disposition": disposition,
             "x-content-type-options": "nosniff",
         },
     )

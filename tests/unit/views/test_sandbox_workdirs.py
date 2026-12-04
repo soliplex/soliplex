@@ -13,6 +13,7 @@ from soliplex import installation
 from soliplex import loggers
 from soliplex import models
 from soliplex.config import rooms as config_rooms
+from soliplex.views import open_file
 from soliplex.views import sandbox_workdirs as workdir_views
 from tests import _platform
 
@@ -327,10 +328,11 @@ def test__open_no_symlinks(
         found = workdir_views._open_no_symlinks(workdir_path, TEST_FILENAME)
 
     if expected is None:
-        streamer, size = found
+        file, stat_result = found
 
-        assert size == file_path.stat().st_size
-        assert b"".join(streamer()) == file_path.read_bytes()
+        with file:
+            assert stat_result.st_size == file_path.stat().st_size
+            assert file.read() == file_path.read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -360,24 +362,14 @@ def test__disposition(w_name, expected):
         ),
     ],
 )
-@mock.patch("soliplex.views.sandbox_workdirs._disposition")
-@mock.patch("soliplex.views.sandbox_workdirs._open_no_symlinks")
 @mock.patch("soliplex.views.agui._check_thread_ownership")
-@mock.patch("fastapi.responses.StreamingResponse")
 async def test_get_workdirs_room_thread_filename(
-    frsr,
     cto,
-    open_no_symlinks,
-    disposition,
     the_threads,
     sandbox_path,
     w_sandbox_path,
     expectation,
 ):
-    file_size = 2**17
-    streamer = mock.MagicMock(name="streamer")
-    open_no_symlinks.return_value = (streamer, file_size)
-
     sandbox_workdirs_path = sandbox_path / "workdirs"
     workdir_path = sandbox_workdirs_path / TEST_ROOM_ID / TEST_THREAD_ID_STR
 
@@ -413,21 +405,18 @@ async def test_get_workdirs_room_thread_filename(
         )
 
     if expected is None:
-        assert found is frsr.return_value
+        assert isinstance(found, open_file.OpenFileResponse)
 
-        frsr.assert_called_once_with(
-            streamer.return_value,
-            media_type="application/octet-stream",
-            headers={
-                "content-length": str(file_size),
-                "content-disposition": disposition.return_value,
-                "x-content-type-options": "nosniff",
-            },
+        with found.file:
+            assert found.file.read() == file_path.read_bytes()
+
+        assert found.headers["content-type"] == "application/octet-stream"
+        assert found.headers["content-length"] == str(file_path.stat().st_size)
+        assert (
+            found.headers["content-disposition"]
+            == "attachment; filename*=UTF-8''test_file.txt"
         )
-        disposition.assert_called_once_with(
-            pathlib.PurePosixPath(TEST_FILENAME)
-        )
-        open_no_symlinks.assert_called_once_with(workdir_path, TEST_FILENAME)
+        assert found.headers["x-content-type-options"] == "nosniff"
 
     cto.assert_awaited_once_with(
         room_id=TEST_ROOM_ID,
