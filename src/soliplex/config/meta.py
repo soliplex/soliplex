@@ -97,6 +97,23 @@ class AGUI_FeatureConfigMeta:
         return cls(**yaml_config)
 
 
+@dataclasses.dataclass(kw_only=True)
+class RunInputFixupConfigMeta:
+    """Registered 'run_input' fixup function
+
+    'func'
+        dotted name of a callable fixup function
+    """
+
+    func: config_agui.RunInputFixup
+
+    @classmethod
+    def from_yaml(cls, yaml_config: dict):
+        func = yaml_config["func"]
+        yaml_config["func"] = _utils._from_dotted_name(func)
+        return cls(**yaml_config)
+
+
 AllowedKeys = typing.ClassVar[frozenset[str]]
 KeyField = typing.ClassVar[str | None]
 
@@ -523,6 +540,11 @@ class InstallationConfigMeta:
         a list consisting of `AGUI_FeatureConfigMeta' mappings, defining the
         AG-UI features supported by the installation.
 
+    'run_input_fixups'
+        a list consisting of `RunInputFixupConfigMeta' mappings, defining
+        fixup callables registered into 'config.agui.RUN_INPUT_FIXUPS'
+        for applying fixups to AG-UI 'run_input' objects.
+
     'tool_configs'
         a list consisting of strings (importable dotted names of tool
         config classes) or `ToolConfigMeta' mappings, defining the types
@@ -576,14 +598,18 @@ class InstallationConfigMeta:
         'authz.the_jsonpath_environment' for use in room ACL queries.
 
     After loading, adds the configured entries to the global registries
-    each subsection feeds: 'AGUI_FEATURES_BY_NAME',
-    'TOOL_CONFIG_CLASSES_BY_TOOL_NAME',
-    'MCP_TOOLSET_CONFIG_CLASSES_BY_KIND',
-    'MCP_TOOL_CONFIG_WRAPPERS_BY_TOOL_NAME',
-    'SKILL_CONFIG_CLASSES_BY_KIND', 'AGENT_CAPABILITY_CLASSES_BY_NAME',
-    'AGENT_CONFIG_CLASSES_BY_KIND', 'SourceClassesByKind',
-    'SECRET_GETTERS_BY_KIND', and the shared JSONPath environment's
-    function extensions.
+    each subsection feeds:
+    - 'config_agui.AGUI_FEATURES_BY_NAME',
+    - 'config_agui.RUN_INPUT_FIXUPS'
+    - 'config_tools.TOOL_CONFIG_CLASSES_BY_TOOL_NAME',
+    - 'config_tools.MCP_TOOLSET_CONFIG_CLASSES_BY_KIND',
+    - 'config_tools.MCP_TOOL_CONFIG_WRAPPERS_BY_TOOL_NAME',
+    - 'config_skills.SKILL_CONFIG_CLASSES_BY_KIND'
+    - 'config_agents.AGENT_CAPABILITY_CLASSES_BY_NAME',
+    - 'config_agents.AGENT_CONFIG_CLASSES_BY_KIND'
+    - 'config_secrets.SourceClassesByKind',
+    - 'config_secrets.SECRET_GETTERS_BY_KIND'
+    - 'authz.the_jsonpath_environment'
 
     A '$$CLEAR$$' marker in a subsection empties that subsection's
     registry first. Two subsections cascade, because the dependent
@@ -592,7 +618,8 @@ class InstallationConfigMeta:
     also clears 'secret_getters'.
     """
 
-    agui_features: list[str | AGUI_FeatureConfigMeta | ClearMetaRegistry] = ()
+    agui_features: list[AGUI_FeatureConfigMeta | ClearMetaRegistry] = ()
+    run_input_fixups: list[RunInputFixupConfigMeta | ClearMetaRegistry] = ()
     tool_configs: list[str | ToolConfigMeta | ClearMetaRegistry] = ()
     mcp_toolset_configs: list[
         str | MCP_ToolsetConfigMeta | ClearMetaRegistry
@@ -707,6 +734,11 @@ class InstallationConfigMeta:
                 config_klass=AGUI_FeatureConfigMeta,
             )
 
+            config_dict["run_input_fixups"] = cls._partition_cmrs(
+                config_dict.get("run_input_fixups", ()),
+                config_klass=RunInputFixupConfigMeta,
+            )
+
             config_dict["tool_configs"] = cls._partition_cmrs(
                 config_dict.get("tool_configs", ()),
                 config_klass=ToolConfigMeta,
@@ -771,6 +803,7 @@ class InstallationConfigMeta:
 
     def __post_init__(self):
         af_registry = config_agui.AGUI_FEATURES_BY_NAME
+        rif_registry = config_agui.RUN_INPUT_FIXUPS
         tc_registry = config_tools.TOOL_CONFIG_CLASSES_BY_TOOL_NAME
         mtc_registry = config_tools.MCP_TOOLSET_CONFIG_CLASSES_BY_KIND
         mstw_registry = config_tools.MCP_TOOL_CONFIG_WRAPPERS_BY_TOOL_NAME
@@ -792,6 +825,22 @@ class InstallationConfigMeta:
                 model_klass=af_meta.model_klass,
                 source=af_meta.source,
             )
+
+        self.run_input_fixups, rif_clear = self._strip_clear(
+            self.run_input_fixups,
+        )
+
+        if rif_clear:
+            del rif_registry[:]
+
+        rif_registry[:] = list(
+            dict.fromkeys(
+                [
+                    *rif_registry,
+                    *(rif.func for rif in self.run_input_fixups),
+                ],
+            )
+        )
 
         self.tool_configs, tc_clear = self._strip_clear(self.tool_configs)
 
@@ -902,6 +951,12 @@ class InstallationConfigMeta:
             for feature in agui_feature_registry.values()
         ]
 
+        run_input_fixup_registry = config_agui.RUN_INPUT_FIXUPS
+        run_input_fixup_entries = first_clear + [
+            {"func": _utils._dotted_name(run_input_fixup)}
+            for run_input_fixup in run_input_fixup_registry
+        ]
+
         tc_registry = config_tools.TOOL_CONFIG_CLASSES_BY_TOOL_NAME
         tool_config_entries = first_clear + [
             {
@@ -985,6 +1040,7 @@ class InstallationConfigMeta:
 
         return {
             "agui_features": agui_feature_entries,
+            "run_input_fixups": run_input_fixup_entries,
             "tool_configs": tool_config_entries,
             "mcp_toolset_configs": mcp_toolset_config_entries,
             "mcp_server_tool_wrappers": mcp_server_tool_wrapper_entries,

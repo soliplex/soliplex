@@ -6,6 +6,10 @@ from soliplex.config import skills as config_skills
 from soliplex.config import tools as config_tools
 
 
+def dummy_run_input_fixup(**kw):  # pragma: NO COVER (registered, not called)
+    pass
+
+
 class DummyModelClass:
     pass
 

@@ -2,6 +2,13 @@ from __future__ import annotations  # forward refs in typing decls
 
 import dataclasses
 import enum
+import typing
+
+if typing.TYPE_CHECKING:  # avoid an import cycle at runtime
+    import fastapi
+    from ag_ui import core as agui_core
+
+    from soliplex import agents
 
 # ============================================================================
 #   AGUI feature configuration types
@@ -59,3 +66,24 @@ AGUI_FEATURES_BY_NAME = {
         # Add features here as needed
     ]
 }
+
+
+class RunInputFixup(typing.Protocol):
+    """Functions used to fix up an :class:`agui_core.RunAgentInput` instance
+
+    Fixups must *not* mutate the ``thread_id`` or ``run_id`` of the instance.
+
+    Fixups raise :class:`fastapi.HTTPException` to reject a run.
+    """
+
+    def __call__(
+        self,
+        *,
+        run_input: agui_core.RunAgentInput,
+        request: fastapi.Request,
+        agent_deps: agents.AgentDependencies,
+    ) -> agui_core.RunAgentInput: ...
+
+
+# Fixups registered via metaconfig 'run_input_fixups' group
+RUN_INPUT_FIXUPS: list[RunInputFixup] = []
