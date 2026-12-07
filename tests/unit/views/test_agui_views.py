@@ -1757,6 +1757,7 @@ async def test_post_room_agui_thread_id_run_id_w_bogus_ids(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("w_run_input_fixup", [False, True])
 @pytest.mark.parametrize(
     "ari_side_effect, expectation",
     [
@@ -1767,32 +1768,36 @@ async def test_post_room_agui_thread_id_run_id_w_bogus_ids(
         (ALREADY_STARTED, raises_httpexc(code=400, match="already started")),
     ],
 )
-@mock.patch("fastapi.responses.StreamingResponse")
 @mock.patch("soliplex.views.streaming.stream_sse_with_keepalive")
 @mock.patch("soliplex.views.streaming.add_sse_event_ids")
+@mock.patch("soliplex.views.agui._resolve_delivery")
+@mock.patch("soliplex.views.agui._check_user_room_agent")
 @mock.patch("soliplex.views.agui.stream_llm_events")
+@mock.patch("soliplex.views.agui.logfire")
 @mock.patch("soliplex.views.agui.init_agent_stream")
 @mock.patch("soliplex.agui.persistence.capture_usage_after_stream")
 @mock.patch("pydantic_ai.ui.ag_ui.AGUIAdapter")
-@mock.patch("soliplex.views.agui._check_user_room_agent")
-@mock.patch("soliplex.views.agui.logfire")
+@mock.patch("fastapi.responses.StreamingResponse")
 async def test_post_room_agui_thread_id_run_id_streaming(
-    logfire,
-    cura,
+    frsr,
     aga,
     cuas,
     ias,
+    logfire,
     sle,
+    cura,
+    rdy,
     asei,
     sswk,
-    frsr,
     the_threads,
     test_run,
     run_input,
-    ari_side_effect,
-    expectation,
     fake_async_session,
     mock_thread_storage,
+    patched_run_input_fixups,
+    ari_side_effect,
+    expectation,
+    w_run_input_fixup,
 ):
     USER_PROFILE = models.UserProfile(**AUTH_USER)
     agent = object()
@@ -1834,6 +1839,26 @@ async def test_post_room_agui_thread_id_run_id_streaming(
         mock_thread_storage.add_run_input.side_effect = ari_side_effect
     else:
         mock_thread_storage.add_run_input.return_value = test_run
+
+    fixed_up_fp = object()
+    fixed_up = agui_core.RunAgentInput(
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+        state={"fixed_up": True},
+        messages=[],
+        tools=[],
+        context=[],
+        forwarded_props=fixed_up_fp,
+    )
+    faux_run_input_fixup = mock.create_autospec(
+        config_agui.RunInputFixup,
+        return_value=fixed_up,
+    )
+    if w_run_input_fixup:
+        patched_run_input_fixups.append(faux_run_input_fixup)
+        exp_run_input = fixed_up
+    else:
+        exp_run_input = run_input
 
     aga.from_request = mock.AsyncMock()
     exp_adapter = aga.from_request.return_value
@@ -1904,11 +1929,8 @@ async def test_post_room_agui_thread_id_run_id_streaming(
         assert ias_kwargs["run_id"] == TEST_RUN_ID_STR
         assert ias_kwargs["title_agent_config"] is exp_title_config
         assert ias_kwargs["label_agent_config"] is exp_label_config
-        assert ias_kwargs["messages"] is exp_adapter.run_input.messages
-        exp_room_config = the_installation.get_room_config.return_value
-        assert ias_kwargs["delivery"] is (
-            exp_room_config.effective_agui_sse_delivery
-        )
+        assert ias_kwargs["messages"] is exp_run_input.messages
+        assert ias_kwargs["delivery"] is rdy.return_value
         the_installation.get_room_config.assert_awaited_with(
             room_id=TEST_ROOM_ID,
             user=THE_USER_CLAIMS,
@@ -1937,7 +1959,7 @@ async def test_post_room_agui_thread_id_run_id_streaming(
         the_installation.get_agent_deps_for_room.assert_called_once_with(
             room_id=TEST_ROOM_ID,
             user=USER_PROFILE,
-            run_agent_input=exp_adapter.run_input,
+            run_agent_input=run_input,  # called before fixups
             thread_persistence_engine=request.state.threads_engine,
             the_logger=the_logger,
         )
@@ -1952,7 +1974,7 @@ async def test_post_room_agui_thread_id_run_id_streaming(
             room_id=TEST_ROOM_ID,
             thread_id=TEST_THREAD_ID_STR,
             run_id=TEST_RUN_ID_STR,
-            run_input=exp_adapter.run_input,
+            run_input=exp_run_input,
         )
         # The input write ran on its own session bound to the request's
         # threads engine, not the request-scoped 'the_threads'.
@@ -1968,6 +1990,25 @@ async def test_post_room_agui_thread_id_run_id_streaming(
 
         assert state.agui_background_tasks is global_agui_bg_tasks
         assert len(global_agui_bg_tasks) == 1
+
+        if w_run_input_fixup:
+            rdy.assert_called_once_with(
+                fixed_up_fp,
+                the_installation._config.sse_delivery,
+                the_installation.get_room_config.return_value,
+            )
+            faux_run_input_fixup.assert_called_once_with(
+                run_input=run_input,
+                request=request,
+                agent_deps=exp_deps,
+            )
+        else:
+            rdy.assert_called_once_with(
+                None,
+                the_installation._config.sse_delivery,
+                the_installation.get_room_config.return_value,
+            )
+            faux_run_input_fixup.assert_not_called()
 
     the_logger.debug.assert_called_once_with(loggers.AGUI_POST_ROOM_THREAD_RUN)
 

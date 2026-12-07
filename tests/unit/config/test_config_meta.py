@@ -33,6 +33,7 @@ meta:
 """
 BARE_ICMETA_KW = {
     "agui_features": [],
+    "run_input_fixups": [],
     "tool_configs": [],
     "mcp_toolset_configs": [],
     "skill_configs": [],
@@ -82,6 +83,34 @@ meta:
       - name: "{AGUI_FEATURE_NAME_FOR_META}"
         model_klass: "_test_features.EmptyFeatureModel"
         source: "server"
+"""
+
+W_RUN_INPUT_FIXUPS_ICMETA_KW = BARE_ICMETA_KW | {
+    "run_input_fixups": [
+        config_meta.RunInputFixupConfigMeta(
+            func=_test_metaconfig.dummy_run_input_fixup,
+        ),
+    ],
+}
+W_RUN_INPUT_FIXUPS_ICMETA_YAML = """\
+meta:
+  run_input_fixups:
+      - func: "_test_metaconfig.dummy_run_input_fixup"
+"""
+
+W_RUN_INPUT_FIXUPS_W_CLEAR_ICMETA_KW = BARE_ICMETA_KW | {
+    "run_input_fixups": [
+        config_meta.ClearMetaRegistry(),
+        config_meta.RunInputFixupConfigMeta(
+            func=_test_metaconfig.dummy_run_input_fixup,
+        ),
+    ],
+}
+W_RUN_INPUT_FIXUPS_W_CLEAR_ICMETA_YAML = f"""\
+meta:
+  run_input_fixups:
+      - "{config_meta.ClearMetaRegistry.MARKER}"
+      - func: "_test_metaconfig.dummy_run_input_fixup"
 """
 
 
@@ -949,6 +978,7 @@ def test_installationconfigmeta__strip_clear(
         (BOGUS_ICMETA_YAML, None),
         (BARE_ICMETA_YAML, BARE_ICMETA_KW),
         (W_AGUI_FEATURES_ICMETA_YAML, W_AGUI_FEATURES_ICMETA_KW),
+        (W_RUN_INPUT_FIXUPS_ICMETA_YAML, W_RUN_INPUT_FIXUPS_ICMETA_KW),
         (W_TOOL_CONFIGS_ICMETA_YAML, W_TOOL_CONFIGS_ICMETA_KW),
         (W_MCP_TOOLSET_CONFIGS_ICMETA_YAML, W_MCP_TOOLSET_CONFIGS_ICMETA_KW),
         (W_SKILL_CONFIGS_ICMETA_YAML, W_SKILL_CONFIGS_ICMETA_KW),
@@ -977,6 +1007,7 @@ def test_installationconfigmeta_from_yaml(
     temp_dir,
     patched_soliplex_config,
     patched_agui_features,
+    patched_run_input_fixups,
     patched_tool_configs,
     patched_mcp_toolset_configs,
     patched_mcp_tool_wrappers,
@@ -991,6 +1022,9 @@ def test_installationconfigmeta_from_yaml(
     expected_kw,
 ):
     patched_soliplex_config["test_secret_func"] = secret_source_func
+    rif_before = object()
+    patched_run_input_fixups.append(rif_before)
+
     expected_kw = copy.deepcopy(expected_kw)
 
     yaml_file = temp_dir / "config.yaml"
@@ -1017,6 +1051,7 @@ def test_installationconfigmeta_from_yaml(
 
         # ICMeta c'tor loads defaults
         patched_app_routers.clear()
+        del patched_run_input_fixups[-1]
 
         ic_meta = config_meta.InstallationConfigMeta.from_yaml(
             yaml_file,
@@ -1035,6 +1070,12 @@ def test_installationconfigmeta_from_yaml(
                 assert af_found.name == af_expected["name"]
                 assert af_found.model_klass == af_expected["model_klass"]
                 assert af_found.source == af_expected["source"]
+
+        if config_dict_meta and "run_input_fixups" in config_dict_meta:
+            (first_rif, second_rif) = config_agui.RUN_INPUT_FIXUPS
+
+            assert first_rif is rif_before
+            assert second_rif is _test_metaconfig.dummy_run_input_fixup
 
         if config_dict_meta and "tool_configs" in config_dict_meta:
             tcs_by_class_name = {
@@ -1131,7 +1172,12 @@ def test_installationconfigmeta_from_yaml(
         pytest.param(
             W_AGUI_FEATURES_W_CLEAR_ICMETA_YAML,
             W_AGUI_FEATURES_W_CLEAR_ICMETA_KW,
-            id="agui_features",
+            id="agui_features_only",
+        ),
+        pytest.param(
+            W_RUN_INPUT_FIXUPS_W_CLEAR_ICMETA_YAML,
+            W_RUN_INPUT_FIXUPS_W_CLEAR_ICMETA_KW,
+            id="run_input_fixups_only",
         ),
         pytest.param(
             W_TOOL_CONFIGS_W_CLEAR_ICMETA_YAML,
@@ -1194,6 +1240,7 @@ def test_installationconfigmeta_from_yaml_w_clear(
     temp_dir,
     patched_soliplex_config,
     patched_agui_features,
+    patched_run_input_fixups,
     patched_tool_configs,
     patched_mcp_toolset_configs,
     patched_mcp_tool_wrappers,
@@ -1233,6 +1280,11 @@ def test_installationconfigmeta_from_yaml_w_clear(
     if "agui_features" in config_dict_meta:
         patched_agui_features.clear()
         patched_agui_features["before"] = object()
+
+    if "run_input_fixups" in config_dict_meta:
+        patched_run_input_fixups.clear()
+        rif_before = object()
+        patched_run_input_fixups.append(rif_before)
 
     if "tool_configs" in config_dict_meta:
         patched_tool_configs.clear()
@@ -1295,6 +1347,16 @@ def test_installationconfigmeta_from_yaml_w_clear(
             assert af_found.name == af_expected["name"]
             assert af_found.model_klass == af_expected["model_klass"]
             assert af_found.source == af_expected["source"]
+
+    if "run_input_fixups" in config_dict_meta:
+        assert rif_before not in patched_run_input_fixups
+
+        for rif_found, rif_expected in zip(
+            patched_run_input_fixups,
+            config_dict_meta["run_input_fixups"][1:],  # skip clear
+            strict=True,
+        ):
+            assert rif_found is rif_expected["func"]
 
     if "tool_configs" in config_dict_meta:
         assert "before" not in patched_tool_configs
@@ -1630,16 +1692,17 @@ def test_installationconfigmeta_postinit_registers_jsonpath_functions(
 @pytest.mark.parametrize("w_tools", [False, True])
 def test_installationconfigmeta_as_yaml(
     patched_soliplex_config,
-    patched_agent_configs,
-    patched_agent_capabilities,
-    patched_skill_configs,
-    patched_secret_getters,
-    patched_secret_sources,
-    patched_agui_features,
     patched_app_routers,
+    patched_agui_features,
+    patched_run_input_fixups,
     patched_tool_configs,
     patched_mcp_tool_wrappers,
     patched_mcp_toolset_configs,
+    patched_skill_configs,
+    patched_agent_configs,
+    patched_agent_capabilities,
+    patched_secret_getters,
+    patched_secret_sources,
     patched_jsonpath_functions,
     w_tools,
     w_mcp_toolsets,
@@ -1754,6 +1817,7 @@ def _registry_snapshot():
     """Copy every registry 'InstallationConfigMeta' writes into."""
     return {
         "agui_features": dict(config_agui.AGUI_FEATURES_BY_NAME),
+        "run_input_fixups": config_agui.RUN_INPUT_FIXUPS[:],
         "tool_configs": dict(
             config_tools.TOOL_CONFIG_CLASSES_BY_TOOL_NAME,
         ),
@@ -1790,6 +1854,7 @@ def _clear_registries():
     "'as_yaml' emitted everything needed to rebuild the registries".
     """
     config_agui.AGUI_FEATURES_BY_NAME.clear()
+    del config_agui.RUN_INPUT_FIXUPS[:]
     config_tools.TOOL_CONFIG_CLASSES_BY_TOOL_NAME.clear()
     config_tools.MCP_TOOLSET_CONFIG_CLASSES_BY_KIND.clear()
     config_tools.MCP_TOOL_CONFIG_WRAPPERS_BY_TOOL_NAME.clear()
@@ -1843,6 +1908,7 @@ def _round_trip_icmeta_registries(config_path, config_dict):
         BARE_ICMETA_YAML,
         # YAML which does not clear the registries
         W_AGUI_FEATURES_ICMETA_YAML,
+        W_RUN_INPUT_FIXUPS_ICMETA_YAML,
         W_TOOL_CONFIGS_ICMETA_YAML,
         W_MCP_TOOLSET_CONFIGS_ICMETA_YAML,
         W_SKILL_CONFIGS_ICMETA_YAML,
@@ -1855,6 +1921,7 @@ def _round_trip_icmeta_registries(config_path, config_dict):
         FULL_ICMETA_YAML,
         # YAML which already clears the registries
         W_AGUI_FEATURES_W_CLEAR_ICMETA_YAML,
+        W_RUN_INPUT_FIXUPS_W_CLEAR_ICMETA_YAML,
         W_TOOL_CONFIGS_W_CLEAR_ICMETA_YAML,
         W_MCP_TOOLSET_CONFIGS_W_CLEAR_ICMETA_YAML,
         W_SKILL_CONFIGS_W_CLEAR_ICMETA_YAML,
@@ -1869,6 +1936,7 @@ def _round_trip_icmeta_registries(config_path, config_dict):
 def test_installationconfigmeta_as_yaml_round_trips_registries(
     patched_soliplex_config,
     patched_agui_features,
+    patched_run_input_fixups,
     patched_tool_configs,
     patched_mcp_toolset_configs,
     patched_mcp_tool_wrappers,

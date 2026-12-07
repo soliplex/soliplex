@@ -1149,6 +1149,21 @@ async def post_room_agui_thread_id_run_id(
             detail="Invalid run input",
         )
 
+    agent_deps = await the_installation.get_agent_deps_for_room(
+        room_id=room_id,
+        user=user,
+        run_agent_input=agui_adapter.run_input,
+        thread_persistence_engine=request.state.threads_engine,
+        the_logger=the_logger,
+    )
+
+    for fixup in config_agui.RUN_INPUT_FIXUPS:
+        agui_adapter.run_input = fixup(
+            run_input=agui_adapter.run_input,
+            request=request,
+            agent_deps=agent_deps,
+        )
+
     try:
         async with sqla_asyncio.AsyncSession(
             bind=request.state.threads_engine,
@@ -1168,14 +1183,6 @@ async def post_room_agui_thread_id_run_id(
             detail=exc.args,
         ) from None
 
-    agent_deps = await the_installation.get_agent_deps_for_room(
-        room_id=room_id,
-        user=user,
-        run_agent_input=agui_adapter.run_input,
-        thread_persistence_engine=request.state.threads_engine,
-        the_logger=the_logger,
-    )
-
     room_config = await the_installation.get_room_config(
         room_id=room_id,
         user=the_user_claims,
@@ -1184,7 +1191,7 @@ async def post_room_agui_thread_id_run_id(
     # The SSE delivery policy: a profile named by the client in
     # 'run_input.forwarded_props', else the room's effective policy.
     delivery = _resolve_delivery(
-        run_input.forwarded_props,
+        agui_adapter.run_input.forwarded_props,
         the_installation._config.sse_delivery,
         room_config,
     )

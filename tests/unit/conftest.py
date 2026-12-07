@@ -254,3 +254,11 @@ def patched_jsonpath_functions():
     env = authz.the_jsonpath_environment
     with mock.patch.dict(env.function_extensions) as registry:
         yield registry
+
+
+@pytest.fixture
+def patched_run_input_fixups():
+    with mock.patch.dict(config_agui.__dict__) as patched:
+        fixups = patched["RUN_INPUT_FIXUPS"] = []
+
+        yield fixups

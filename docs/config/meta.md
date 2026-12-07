@@ -126,6 +126,25 @@ meta:
     source: "server"
 ```
 
+## Registering AG-UI `RunAgentInput` Fixup Functions
+
+The `meta.run_input_fixup_entries` section registers functions which fix
+up the `ag_ui.core.RunAgentInput` instance read from the user request
+in `views.agui.post_room_agui_thread_id_run_id`.
+
+The section contains a list of mappings, each of which include:
+
+- `func`, a Python "dotted name" used to import the fixup function.
+
+Example:
+
+```yaml
+meta:
+  run_input_fixups:
+
+  - func: "my_package.agui.my_fixup_function"
+```
+
 ## Registering Tool Configuration Classes
 
 The `meta.tool_configs` section enumerates tool configuration types so that
