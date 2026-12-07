@@ -128,9 +128,30 @@ meta:
 
 ## Registering AG-UI `RunAgentInput` Fixup Functions
 
-The `meta.run_input_fixup_entries` section registers functions which fix
+The `meta.run_input_fixups` section registers functions which fix
 up the `ag_ui.core.RunAgentInput` instance read from the user request
-in `views.agui.post_room_agui_thread_id_run_id`.
+in `soliplex.views.agui.post_room_agui_thread_id_run_id`.
+
+These functions must conform to the protocol defined in
+`soliplex.config.agui.RunInputFixup`:
+
+```python
+class RunInputFixup(typing.Protocol):
+    """Functions used to fix up an :class:`agui_core.RunAgentInput` instance
+
+    Fixups must *not* mutate the ``thread_id`` or ``run_id`` of the instance.
+
+    Fixups raise :class:`fastapi.HTTPException` to reject a run.
+    """
+
+    def __call__(
+        self,
+        *,
+        run_input: agui_core.RunAgentInput,
+        request: fastapi.Request,
+        agent_deps: agents.AgentDependencies,
+    ) -> agui_core.RunAgentInput: ...
+```
 
 The section contains a list of mappings, each of which include:
 
