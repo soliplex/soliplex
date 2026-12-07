@@ -833,10 +833,13 @@ class InstallationConfigMeta:
         if rif_clear:
             del rif_registry[:]
 
-        rif_registry.extend(
-            rif.func
-            for rif in self.run_input_fixups
-            if rif not in rif_registry
+        rif_registry[:] = list(
+            dict.fromkeys(
+                [
+                    *rif_registry,
+                    *(rif.func for rif in self.run_input_fixups),
+                ],
+            )
         )
 
         self.tool_configs, tc_clear = self._strip_clear(self.tool_configs)

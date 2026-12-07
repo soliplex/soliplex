@@ -1468,6 +1468,21 @@ def test_installationconfigmeta_from_yaml_w_clear(
         )
 
 
+def test_installationconfigmeta_postinit_skips_dupes(
+    patched_run_input_fixups,
+):
+    already = patched_run_input_fixups[:] = [
+        _test_metaconfig.dummy_run_input_fixup
+    ]
+    rif_meta = config_meta.RunInputFixupConfigMeta(
+        func=_test_metaconfig.dummy_run_input_fixup,
+    )
+
+    config_meta.InstallationConfigMeta(run_input_fixups=[rif_meta])
+
+    assert patched_run_input_fixups == already
+
+
 def test_installationconfigmeta_postinit_registers_tool_configs(
     patched_tool_configs,
 ):
