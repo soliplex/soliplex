@@ -159,16 +159,6 @@ W_REL_CONSENT_TEMPLATE_AUTHSYSTEM_CONFIG_YAML = f"""
     consent_template_path: "{RELATIVE_CONSENT_TEMPLATE_PATH}"
 """
 
-AZP_TEST = "test-azp"
-W_ACC_AZP_LIST_AUTHSYSTEM_CONFIG_KW = BARE_AUTHSYSTEM_CONFIG_KW | {
-    "_accepted_azp_list": [AZP_TEST]
-}
-W_ACC_AZP_LIST_AUTHSYSTEM_CONFIG_YAML = f"""
-{BARE_AUTHSYSTEM_CONFIG_YAML}
-    accepted_azp_list:
-      - "{AZP_TEST}"
-"""
-
 CLIENT_ID_TEST = "test-client-id"
 W_ACC_CLIENT_IDS_AUTHSYSTEM_CONFIG_KW = BARE_AUTHSYSTEM_CONFIG_KW | {
     "_accepted_client_ids": [CLIENT_ID_TEST]
@@ -177,12 +167,6 @@ W_ACC_CLIENT_IDS_AUTHSYSTEM_CONFIG_YAML = f"""
 {BARE_AUTHSYSTEM_CONFIG_YAML}
     accepted_client_ids:
       - "{CLIENT_ID_TEST}"
-"""
-
-W_ACC_CLIENT_IDS_AND_ALIAS_AUTHSYSTEM_CONFIG_YAML = f"""
-{W_ACC_CLIENT_IDS_AUTHSYSTEM_CONFIG_YAML}
-    accepted_azp_list:
-      - "{AZP_TEST}"
 """
 
 AUTHSYSTEM_ISSUER = "https://example.com/auth/issuer"
@@ -230,10 +214,6 @@ W_ERROR_AUTHSYSTM_CONFIG_YAML = f"""
             {"_accepted_client_ids": ["test-one", "test-two"]},
             ["test-one", "test-two"],
         ),
-        (
-            {"_accepted_azp_list": ["test-one", "test-two"]},
-            ["test-one", "test-two"],
-        ),
     ],
 )
 def test_authsystem_accepted_client_ids(installation_config, w_kw, exp_aci):
@@ -245,45 +225,6 @@ def test_authsystem_accepted_client_ids(installation_config, w_kw, exp_aci):
     found = inst.accepted_client_ids
 
     assert found == exp_aci
-
-
-def test_authsystem_ctor_w_accepted_client_ids_and_alias():
-    with pytest.raises(
-        config_authsystem.AcceptedClientIdsOrAzpList,
-    ) as exc_info:
-        config_authsystem.OIDCAuthSystemConfig(
-            **BARE_AUTHSYSTEM_CONFIG_KW,
-            _accepted_client_ids=["test-one"],
-            _accepted_azp_list=["test-two"],
-        )
-
-    exc = exc_info.value
-    assert exc.accepted_client_ids == ["test-one"]
-    assert exc.accepted_azp_list == ["test-two"]
-    assert str(exc) == config_authsystem.ACCEPTED_CLIENT_IDS_W_ALIAS
-
-
-def test_authsystem_from_yaml_w_accepted_client_ids_and_alias(
-    installation_config,
-    temp_dir,
-):
-    config_path = temp_dir / "config.yaml"
-    config_dict = yaml.safe_load(
-        W_ACC_CLIENT_IDS_AND_ALIAS_AUTHSYSTEM_CONFIG_YAML
-    )
-
-    with (
-        pytest.warns(DeprecationWarning, match="accepted_azp_list"),
-        pytest.raises(config_exc.FromYamlException) as exc_info,
-    ):
-        config_authsystem.OIDCAuthSystemConfig.from_yaml(
-            installation_config,
-            config_path,
-            config_dict,
-        )
-
-    cause = exc_info.value.__cause__
-    assert isinstance(cause, config_authsystem.AcceptedClientIdsOrAzpList)
 
 
 @pytest.mark.parametrize(
@@ -710,34 +651,6 @@ def test_authsystem_from_yaml_w_client_ids_issuer_cookie_rq_claims(
     assert found == expected
 
 
-def test_authsystem_from_yaml_w_accepted_azp_list_alias(
-    installation_config,
-    temp_dir,
-):
-    config_path = temp_dir / "config.yaml"
-    config_dict = yaml.safe_load(W_ACC_AZP_LIST_AUTHSYSTEM_CONFIG_YAML)
-    expected = config_authsystem.OIDCAuthSystemConfig(
-        _installation_config=installation_config,
-        _config_path=config_path,
-        **W_ACC_AZP_LIST_AUTHSYSTEM_CONFIG_KW,
-    )
-
-    with pytest.warns(DeprecationWarning, match="accepted_azp_list") as warned:
-        found = config_authsystem.OIDCAuthSystemConfig.from_yaml(
-            installation_config,
-            config_path,
-            config_dict,
-        )
-
-    assert found == expected
-    (record,) = warned
-    assert str(record.message) == (
-        config_authsystem.ACCEPTED_AZP_LIST_DEPRECATION.format(
-            config_path=str(config_path),
-        )
-    )
-
-
 @pytest.mark.parametrize(
     "w_kw",
     [
@@ -749,7 +662,6 @@ def test_authsystem_from_yaml_w_accepted_azp_list_alias(
         W_OIDC_CPP_REL_CONFIG_KW.copy(),
         W_OIDC_CPP_ABS_CONFIG_KW.copy(),
         W_ACC_CLIENT_IDS_AUTHSYSTEM_CONFIG_KW.copy(),
-        W_ACC_AZP_LIST_AUTHSYSTEM_CONFIG_KW.copy(),
         W_ISSUER_AUTHSYSTEM_CONFIG_KW.copy(),
         W_COOKIE_CLAIMS_AUTHSYSTEM_CONFIG_KW.copy(),
         W_RQ_CLAIMS_AUTHSYSTEM_CONFIG_KW.copy(),
@@ -783,9 +695,6 @@ def test_authsystem_as_yaml(installation_config, temp_dir, w_kw):
 
     if "_accepted_client_ids" in w_kw:
         expected["accepted_client_ids"] = w_kw["_accepted_client_ids"]
-
-    if "_accepted_azp_list" in w_kw:
-        expected["accepted_azp_list"] = w_kw["_accepted_azp_list"]
 
     if "_issuer" in w_kw:
         expected["issuer"] = w_kw["_issuer"]
@@ -889,22 +798,3 @@ def test_authsystem_as_yaml_round_trips(
     )
 
     assert reloaded == original
-
-
-def test_authsystem_as_yaml_round_trips_w_accepted_azp_list_alias(
-    installation_config,
-    temp_dir,
-):
-    """The alias is dumped as configured, so each load warns."""
-    with pytest.warns(
-        DeprecationWarning,
-        match="accepted_azp_list",
-    ) as warned:
-        original, reloaded = _round_trip_authsystem_config(
-            installation_config,
-            temp_dir / "config.yaml",
-            yaml.safe_load(W_ACC_AZP_LIST_AUTHSYSTEM_CONFIG_YAML),
-        )
-
-    assert reloaded == original
-    assert len(warned) == 2

@@ -4,7 +4,6 @@ import collections.abc
 import contextlib
 import datetime
 import typing
-import warnings
 
 import logfire
 from ag_ui import core as agui_core
@@ -191,20 +190,10 @@ class ThreadStorage(agui.ThreadStorage):
         label_ids: list[int] = None,
         unlabeled: bool = False,
         text_query: str = None,
-        name_query: str = None,
     ) -> tuple[
         list[tuple[agui_schema.Thread, datetime.datetime]],
         agui.ThreadPagePosition | None,
     ]:
-        if name_query is not None:
-            warnings.warn(
-                agui.NAME_QUERY_DEPRECATION,
-                category=DeprecationWarning,
-                stacklevel=2,
-            )
-            if text_query is None:
-                text_query = name_query
-
         room_ids = list(room_ids)
 
         if not room_ids:
