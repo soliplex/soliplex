@@ -2760,59 +2760,6 @@ async def test_list_user_threads_page_combines_both_filters(
 
 
 @pytest.mark.asyncio
-async def test_list_user_threads_page_name_query_is_deprecated_alias(
-    the_async_session,
-    unit_of_work,
-):
-    ts = agui_persistence.ThreadStorage(the_async_session)
-
-    async with unit_of_work():
-        await _named_thread(ts, room_id=ROOM_ID, name="Toaster Manual")
-        await _named_thread(ts, room_id=ROOM_ID, name="Unrelated")
-
-    with pytest.warns(DeprecationWarning, match=agui.NAME_QUERY_DEPRECATION):
-        rows, _ = await ts.list_user_threads_page(
-            user_name=USER_NAME,
-            room_ids=[ROOM_ID],
-            limit=50,
-            name_query="manual",
-        )
-
-    names = [
-        (await a_thread.awaitable_attrs.thread_metadata).name
-        for a_thread, _ in rows
-    ]
-    assert names == ["Toaster Manual"]
-
-
-@pytest.mark.asyncio
-async def test_list_user_threads_page_text_query_wins_over_name_query(
-    the_async_session,
-    unit_of_work,
-):
-    ts = agui_persistence.ThreadStorage(the_async_session)
-
-    async with unit_of_work():
-        await _named_thread(ts, room_id=ROOM_ID, name="Toaster Manual")
-        await _named_thread(ts, room_id=ROOM_ID, name="Blender Guide")
-
-    with pytest.warns(DeprecationWarning, match=agui.NAME_QUERY_DEPRECATION):
-        rows, _ = await ts.list_user_threads_page(
-            user_name=USER_NAME,
-            room_ids=[ROOM_ID],
-            limit=50,
-            text_query="guide",
-            name_query="manual",
-        )
-
-    names = [
-        (await a_thread.awaitable_attrs.thread_metadata).name
-        for a_thread, _ in rows
-    ]
-    assert names == ["Blender Guide"]
-
-
-@pytest.mark.asyncio
 async def test_list_user_threads_page_text_query_matches_title_or_content(
     the_async_session,
     unit_of_work,

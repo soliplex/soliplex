@@ -14,13 +14,6 @@ AGUI_Events = list[agui_core.Event]
 AGUI_State = dict[str, typing.Any]
 
 
-NAME_QUERY_DEPRECATION = """\
-'name_query' is deprecated, and will be removed after 'soliplex v0.94'.
-
-Use 'text_query' instead.
-"""
-
-
 class AGUI_Exception(ValueError):
     status_code = 400
 
@@ -351,7 +344,6 @@ class ThreadStorage(abc.ABC):
         label_ids: list[int] = None,
         unlabeled: bool = False,
         text_query: str = None,
-        name_query: str = None,
     ) -> tuple[
         list[tuple[Thread, datetime.datetime]],
         ThreadPagePosition | None,
@@ -383,8 +375,6 @@ class ThreadStorage(abc.ABC):
         it as a full-text query.  The text and label filters combine:
         passing both keeps threads that match the text *and* carry one
         of the labels.
-
-        'name_query' is a deprecated alias for 'text_query'.
 
         Paging is by position rather than by offset: 'after' is the
         position of the last thread on the previous page, and the second
