@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import collections
 import pathlib
 
 import typer
@@ -74,6 +75,24 @@ def _invalid_filesystem_skills(
     return {}
 
 
+def _duplicate_filesystem_skills(
+    the_installation: installation.Installation,
+) -> dict:
+    fs_seen: dict[str, list[str]] = collections.defaultdict(list)
+
+    for skills_path in the_installation._config.filesystem_skills_paths:
+        for skill_path in _find_skill_paths(skills_path):
+            skill_name = skill_path.name
+            fs_seen[skill_name].append(str(skill_path))
+
+    fs_duplicates = {
+        key: value for key, value in fs_seen.items() if len(value) > 1
+    }
+    if fs_duplicates:
+        return {"skills_filesystem_duplicates": fs_duplicates}
+    return {}
+
+
 def _audit_skills_section(
     ctx: typer.Context,
     installation_path: types.installation_path_type,
@@ -120,6 +139,15 @@ def _audit_skills_section(
             else:
                 tc_print("  OK")
         tc_line()
+
+    fs_duplicates = _duplicate_filesystem_skills(the_installation)
+    errors |= fs_duplicates
+
+    dupes = fs_duplicates.get("skills_filesystem_duplicates", {})
+    for dupe_name, dupe_paths in dupes.items():
+        tc_print(f"Duplicated filesystem skill: {dupe_name}")
+        for dupe_path in dupe_paths:
+            tc_print(f"- {dupe_path}")
 
     return errors
 

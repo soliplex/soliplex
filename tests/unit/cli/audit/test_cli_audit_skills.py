@@ -163,5 +163,70 @@ def test__invalid_filesystem_skills(
     assert find_skill_paths.call_args_list == [mock.call(p) for p in fs_paths]
 
 
+@pytest.mark.parametrize(
+    "w_path_specs, exp_errors",
+    [
+        ([], {}),
+        ([("p1", [])], {}),
+        ([("p1", ["s1", "s2"])], {}),
+        ([("p1", ["s1"]), ("p2", ["s2"])], {}),
+        (
+            [("p1", ["s1"]), ("p2", ["s1"])],
+            {
+                "skills_filesystem_duplicates": {
+                    "s1": ["p1/s1", "p2/s1"],
+                },
+            },
+        ),
+        (
+            [("p1", ["s1", "s2"]), ("p2", ["s2"]), ("p3", ["s1", "s2"])],
+            {
+                "skills_filesystem_duplicates": {
+                    "s1": ["p1/s1", "p3/s1"],
+                    "s2": ["p1/s2", "p2/s2", "p3/s2"],
+                },
+            },
+        ),
+        (
+            [("p1", ["s1", "s2"]), ("p2", ["s3"]), ("p3", ["s2"])],
+            {
+                "skills_filesystem_duplicates": {
+                    "s2": ["p1/s2", "p3/s2"],
+                },
+            },
+        ),
+    ],
+)
+@mock.patch("soliplex.cli.audit.skills._find_skill_paths")
+def test__duplicate_filesystem_skills(
+    find_skill_paths,
+    the_installation,
+    w_path_specs,
+    exp_errors,
+):
+    fs_paths = []
+    find_side_effects = []
+    for path_name, skill_names in w_path_specs:
+        fs_path = pathlib.Path(path_name)
+        fs_paths.append(fs_path)
+        find_side_effects.append([fs_path / name for name in skill_names])
+
+    the_installation._config.filesystem_skills_paths = fs_paths
+    find_skill_paths.side_effect = find_side_effects
+
+    expected = {
+        key: {
+            name: [str(pathlib.Path(path)) for path in paths]
+            for name, paths in dupes.items()
+        }
+        for key, dupes in exp_errors.items()
+    }
+
+    found = audit_skills._duplicate_filesystem_skills(the_installation)
+
+    assert found == expected
+    assert find_skill_paths.call_args_list == [mock.call(p) for p in fs_paths]
+
+
 # _audit_skills_section: ui only
 # audit_skills: command

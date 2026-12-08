@@ -1395,7 +1395,7 @@ See [Group Options](#group-options) for the available `[OPTIONS]`.
 
 #### Output
 
-The output has two parts. First, each configured skill is listed with
+The output has three parts. First, each configured skill is listed with
 its kind, identifier, and description:
 
 ```text
@@ -1429,16 +1429,32 @@ Filesystem skills path: <path>
 If validator errors are reported for a discovered directory, its `OK`
 line is replaced by one line per error.
 
+Third, any skill name discovered under more than one filesystem skills
+path is reported, with every path that holds a copy:
+
+```text
+Duplicated filesystem skill: <skill_dir_name>
+- <first_path>
+- <second_path>
+```
+
+Skills share one namespace, keyed by name, so Soliplex keeps only one
+copy and drops the others without a warning. Give each skill a unique
+name.
+
 #### Exit Status
 
-- `0` — every configured skill loaded cleanly **and** every filesystem
-  skill directory passed the `skills_ref` validator.
-- `1` — at least one configured skill recorded load-time errors, or at
-  least one filesystem skill directory failed validation. In `--quiet`
-  mode, the errors are printed as JSON on stdout before exit, with two
-  top-level keys: `skills` (per-name configured-skill errors) and
-  `skills_filesystem` (per-path filesystem-validator errors). Either
-  key is omitted if its pass produced no errors.
+- `0` — every configured skill loaded cleanly and passed the `skills_ref`
+  validator; no duplicated skills were found.
+- `1` — any of: a configured skill recorded load-time errors, a configured
+  skill failed validation, or a skill name was duplicated.
+
+In `--quiet` mode, the errors are printed as JSON on stdout before exit,
+with top-level keys for each check which had errors:
+
+    - `skills` (per-name configured-skill errors)
+    - `skills_filesystem` (per-path filesystem-validator errors)
+    - `skills_filesystem_duplicates` (paths holding duplicated skill names)
 
 #### Examples
 
