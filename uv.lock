@@ -1164,7 +1164,7 @@ wheels = [
 
 [[package]]
 name = "haiku-rag-slim"
-version = "0.116.0"
+version = "0.117.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "charset-normalizer" },
@@ -1190,9 +1190,9 @@ dependencies = [
     { name = "watchfiles" },
     { name = "zstandard", marker = "python_full_version < '3.14'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/42/fa/4f3c1c2e6159a076d9c3690ce2aada27a108900cb2ed76245f07889958a4/haiku_rag_slim-0.116.0.tar.gz", hash = "sha256:95c9733a52b1f3453e01209954d1d970134f297846956b756779d960d82d2fa8", size = 356132, upload-time = "2026-12-08T13:39:23.806Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/84/32/615e61124dea900e9bd33aff69d7f19e4d1e7ff27fb94dd94a6b4b14bb2d/haiku_rag_slim-0.117.0.tar.gz", hash = "sha256:e102be951177b60547ba56695f9030201df6dcb096343cb40badcefe43c53c9c", size = 356883, upload-time = "2026-12-10T13:47:47.92Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/63/01/71801d89dccfe3cf27b0a2370b36dbe3b295f69c5f8b18c61afca3765ae7/haiku_rag_slim-0.116.0-py3-none-any.whl", hash = "sha256:656f5aad9372de40b85535f58a63e9205eeff7e635d06c36e2be32c8e203c8b4", size = 442918, upload-time = "2026-12-08T13:39:22.657Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/65/9f7225e78d1aa2ada86c5bcf3af4937f5ff9f05cad4b9feb9027834ae1b1/haiku_rag_slim-0.117.0-py3-none-any.whl", hash = "sha256:8a36c85e0c9bf534f12901c0445ef54408d6e743def82b04d636de31e38b1324", size = 443728, upload-time = "2026-12-10T13:47:46.429Z" },
 ]
 
 [[package]]
@@ -3701,7 +3701,7 @@ requires-dist = [
     { name = "fastapi" },
     { name = "fastmcp", specifier = ">=4.1.2,<5.0" },
     { name = "greenlet" },
-    { name = "haiku-rag-slim", specifier = ">=0.116,<0.117" },
+    { name = "haiku-rag-slim", specifier = ">=0.117,<0.118" },
     { name = "idna", specifier = ">=3.15" },
     { name = "itsdangerous" },
     { name = "joserfc", specifier = ">=1.7.5,<1.8" },
