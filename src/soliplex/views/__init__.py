@@ -144,7 +144,10 @@ async def get_the_admin_user_policy(
             yield persistence.AdminUserPolicy(session, the_user_claims)
 
 
-depend_the_admin_user_policy = fastapi.Depends(get_the_admin_user_policy)
+depend_the_admin_user_policy = fastapi.Depends(
+    get_the_admin_user_policy,
+    scope="function",  # commit before return
+)
 
 
 async def get_the_authn_cookie_admin_user_policy(
@@ -160,7 +163,8 @@ async def get_the_authn_cookie_admin_user_policy(
 
 
 depend_the_authn_cookie_admin_user_policy = fastapi.Depends(
-    get_the_authn_cookie_admin_user_policy
+    get_the_authn_cookie_admin_user_policy,
+    scope="function",  # commit before return
 )
 
 
@@ -178,7 +182,10 @@ async def get_the_room_authz_policy(
             yield persistence.RoomAuthorizationPolicy(session, the_user_claims)
 
 
-depend_the_room_authz_policy = fastapi.Depends(get_the_room_authz_policy)
+depend_the_room_authz_policy = fastapi.Depends(
+    get_the_room_authz_policy,
+    scope="function",  # commit before return
+)
 
 
 #   'process_control' canary
