@@ -5,6 +5,11 @@ apart.  The file is staged outside every room / thread directory, the
 'pre_store' hooks check it there, and only then is it moved into place:
 no byte of an upload is in a room or thread directory until every
 'pre_store' hook has accepted it.
+
+Each upload is one Logfire span, 'upload {upload_kind} {room_id}', with a
+child span for staging, for each hook ('soliplex.upload_hooks'), and for
+the move into place:  inside the request's span when FastAPI is
+instrumented, so a hook's own spans (a scanner's, say) nest under it too.
 """
 
 import dataclasses
@@ -13,6 +18,7 @@ import typing
 
 import anyio
 import fastapi
+import logfire
 
 from soliplex import authn
 from soliplex import installation
@@ -100,7 +106,68 @@ async def store_upload(
     - 500 if the upload cannot be written.
 
     In every case nothing is stored, and the staged file is removed.
+
+    All of it, the 'post_store' hooks included, runs in one span, whose
+    'outcome' attribute says how it ended.  A refusal the client caused
+    (4xx) leaves the span at 'warn';  a server-side failure (5xx) records
+    the exception, as any error.
     """
+    with logfire.span(
+        "upload {upload_kind} {room_id}",
+        upload_kind=str(kind),
+        room_id=room_id,
+        thread_id=thread_id,
+        upload_filename=filename,
+    ) as span:
+        try:
+            await _store_upload(
+                span,
+                kind=kind,
+                room_id=room_id,
+                thread_id=thread_id,
+                upload_file=upload_file,
+                filename=filename,
+                uploads_root=uploads_root,
+                target=target,
+                the_installation=the_installation,
+                the_user_claims=the_user_claims,
+                the_logger=the_logger,
+                audit=audit,
+                store_failed_message=store_failed_message,
+            )
+        except fastapi.HTTPException as exc:
+            span.set_attribute("http_status", exc.status_code)
+
+            if exc.status_code >= 500:
+                raise
+
+            # Raised outside the span:  inside, it would be recorded as
+            # an error, which a rejected upload is not.
+            span.set_level("warn")
+            refusal = exc
+        else:
+            span.set_attribute("outcome", "stored")
+            return
+
+    raise refusal
+
+
+async def _store_upload(
+    span,
+    *,
+    kind: upload_hooks.UploadKind,
+    room_id: str,
+    thread_id: str | None,
+    upload_file: fastapi.UploadFile,
+    filename: str,
+    uploads_root: pathlib.Path,
+    target: pathlib.Path,
+    the_installation: installation.Installation,
+    the_user_claims: authn.UserClaims,
+    the_logger: loggers.LogWrapper,
+    audit: UploadAudit,
+    store_failed_message: str,
+):
     # NB: 'filename' is a reserved LogRecord attribute:  passing it as a
     # field raises 'KeyError' from inside the logging call.
     log_fields = {"room_id": room_id, "upload_filename": filename}
@@ -114,12 +181,14 @@ async def store_upload(
     )
 
     try:
-        staged = await anyio.to_thread.run_sync(
-            util.stage_upload,
-            upload_file.file,
-            staging_dir,
-        )
+        with logfire.span("upload stage"):
+            staged = await anyio.to_thread.run_sync(
+                util.stage_upload,
+                upload_file.file,
+                staging_dir,
+            )
     except OSError:
+        span.set_attribute("outcome", "store_failed")
         raise _store_failed(
             the_logger,
             store_failed_message,
@@ -128,6 +197,7 @@ async def store_upload(
         ) from None
 
     file_fields = {"sha256": staged.sha256, "size_bytes": staged.size_bytes}
+    span.set_attributes(file_fields)
 
     try:
         candidate = upload_hooks.UploadCandidate(
@@ -147,6 +217,13 @@ async def store_upload(
             )
 
         except upload_hooks.UploadRejected as exc:
+            span.set_attributes(
+                {
+                    "outcome": "rejected",
+                    "hook": exc.hook,
+                    "reason": exc.verdict.reason,
+                }
+            )
             the_logger.warning(
                 loggers.UPLOADS_HOOK_REJECTED,
                 hook=exc.hook,
@@ -167,6 +244,9 @@ async def store_upload(
 
         except upload_hooks.UploadHookFailed as exc:
             failure = exc.failure
+            span.set_attributes(
+                {"outcome": "hook_failed", "hook": failure.hook},
+            )
             the_logger.exception(
                 loggers.UPLOADS_HOOK_FAILED,
                 hook=failure.hook,
@@ -186,6 +266,9 @@ async def store_upload(
             raise _retry_later(HOOK_FAILED_DETAIL) from None
 
         except upload_hooks.UploadHooksDeadlineExceeded as exc:
+            span.set_attributes(
+                {"outcome": "deadline_exceeded", "hook": exc.hook},
+            )
             the_logger.exception(
                 loggers.UPLOADS_HOOKS_DEADLINE_EXCEEDED,
                 hook=exc.hook,
@@ -222,12 +305,14 @@ async def store_upload(
             )
 
         try:
-            await anyio.to_thread.run_sync(
-                util.promote_upload,
-                staged,
-                target,
-            )
+            with logfire.span("upload promote"):
+                await anyio.to_thread.run_sync(
+                    util.promote_upload,
+                    staged,
+                    target,
+                )
         except OSError:
+            span.set_attribute("outcome", "store_failed")
             raise _store_failed(
                 the_logger,
                 store_failed_message,

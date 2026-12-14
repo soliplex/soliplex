@@ -504,3 +504,166 @@ async def test_store_upload_cancelled_mid_hook(
     assert not _target(uploads_root, ROOM).parent.exists()
     _assert_staging_empty(uploads_root / util.UPLOAD_STAGING_DIRNAME)
     audit.added.assert_not_called()
+
+
+# --- Logfire spans ---------------------------------------------------------
+
+UPLOAD_SPAN = "upload {upload_kind} {room_id}"
+HOOK_SPAN = "upload hook {hook}"
+LEVEL_WARN = 13
+LEVEL_ERROR = 17
+
+
+def _spans(capfire):
+    return capfire.exporter.exported_spans_as_dict()
+
+
+def _upload_span(spans):
+    (span,) = [span for span in spans if span["name"] == UPLOAD_SPAN]
+    return span
+
+
+def _children(spans, parent):
+    parent_id = parent["context"]["span_id"]
+    return [
+        span["name"]
+        for span in spans
+        if (span.get("parent") or {}).get("span_id") == parent_id
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", [ROOM, THREAD])
+async def test_store_upload_span_wraps_the_whole_upload(
+    uploads_root,
+    the_logger,
+    audit,
+    capfire,
+    kind,
+):
+    the_installation = FakeInstallation(
+        _hooks(
+            _hook("accept", _test_upload_hooks.accept_hook),
+            _hook("notify", _test_upload_hooks.none_hook, stage="post_store"),
+        ),
+    )
+
+    await _store(uploads_root, the_installation, the_logger, audit, kind)
+
+    spans = _spans(capfire)
+    upload = _upload_span(spans)
+    attributes = upload["attributes"]
+    assert attributes["upload_kind"] == str(kind)
+    assert attributes["room_id"] == ROOM_ID
+    assert attributes["upload_filename"] == FILENAME
+    assert attributes["outcome"] == "stored"
+    assert attributes["sha256"] == FILE_FIELDS["sha256"]
+    assert attributes["size_bytes"] == FILE_FIELDS["size_bytes"]
+    assert "http_status" not in attributes
+
+    if kind == THREAD:
+        assert attributes["thread_id"] == THREAD_ID
+
+    # Staging, both hooks, and the move into place, in order, inside it.
+    assert _children(spans, upload) == [
+        "upload stage",
+        HOOK_SPAN,
+        "upload promote",
+        HOOK_SPAN,
+    ]
+    hooks = [span for span in spans if span["name"] == HOOK_SPAN]
+    assert [span["attributes"]["hook"] for span in hooks] == [
+        "accept",
+        "notify",
+    ]
+    assert [span["attributes"]["stage"] for span in hooks] == [
+        "pre_store",
+        "post_store",
+    ]
+    assert [span["attributes"]["verdict"] for span in hooks] == [
+        "accept",
+        "accept",
+    ]
+
+
+@pytest.mark.anyio
+async def test_store_upload_span_rejected_is_a_warning(
+    uploads_root,
+    the_logger,
+    audit,
+    capfire,
+):
+    the_installation = FakeInstallation(
+        _hooks(_hook("reject", _test_upload_hooks.reject_hook)),
+    )
+
+    with pytest.raises(fastapi.HTTPException):
+        await _store(uploads_root, the_installation, the_logger, audit)
+
+    spans = _spans(capfire)
+    upload = _upload_span(spans)
+    attributes = upload["attributes"]
+    assert attributes["outcome"] == "rejected"
+    assert attributes["hook"] == "reject"
+    assert attributes["reason"] == "test rejection"
+    assert attributes["http_status"] == 422
+    assert attributes["logfire.level_num"] == LEVEL_WARN
+    assert "events" not in upload  # no exception recorded
+
+    (hook,) = [span for span in spans if span["name"] == HOOK_SPAN]
+    assert hook["attributes"]["verdict"] == "reject"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "hook, hooks_timeout, outcome",
+    [
+        (_test_upload_hooks.raising_hook, 10, "hook_failed"),
+        (_test_upload_hooks.slow_hook, 0.01, "deadline_exceeded"),
+    ],
+)
+async def test_store_upload_span_hook_failure_is_an_error(
+    uploads_root,
+    the_logger,
+    audit,
+    capfire,
+    hook,
+    hooks_timeout,
+    outcome,
+):
+    the_installation = FakeInstallation(
+        _hooks(_hook("failing", hook), timeout=hooks_timeout),
+    )
+
+    with pytest.raises(fastapi.HTTPException):
+        await _store(uploads_root, the_installation, the_logger, audit)
+
+    upload = _upload_span(_spans(capfire))
+    attributes = upload["attributes"]
+    assert attributes["outcome"] == outcome
+    assert attributes["hook"] == "failing"
+    assert attributes["http_status"] == 503
+    assert attributes["logfire.level_num"] == LEVEL_ERROR
+    [event] = upload["events"]
+    assert event["name"] == "exception"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failing", ["stage_upload", "promote_upload"])
+async def test_store_upload_span_store_failure_is_an_error(
+    uploads_root,
+    the_logger,
+    audit,
+    capfire,
+    failing,
+):
+    with (
+        mock.patch.object(util, failing, side_effect=OSError("disk full")),
+        pytest.raises(fastapi.HTTPException),
+    ):
+        await _store(uploads_root, FakeInstallation(), the_logger, audit)
+
+    attributes = _upload_span(_spans(capfire))["attributes"]
+    assert attributes["outcome"] == "store_failed"
+    assert attributes["http_status"] == 500
+    assert attributes["logfire.level_num"] == LEVEL_ERROR

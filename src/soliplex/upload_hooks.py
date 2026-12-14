@@ -25,6 +25,7 @@ import pathlib
 import typing
 
 import anyio
+import logfire
 import pydantic
 
 from soliplex.config import installation as config_installation
@@ -244,18 +245,30 @@ async def _call_hook(
     if hook_config.needs_iconfig:
         kwargs["installation_config"] = installation_config
 
-    with anyio.move_on_after(hook_config.timeout) as scope:
-        result = await hook_config.hook(candidate, **kwargs)
+    # One span per call:  the hook's own spans nest inside it, and what it
+    # raises (or its timeout) is recorded on it.
+    with logfire.span(
+        "upload hook {hook}",
+        hook=hook_config.name,
+        stage=str(hook_config.stage),
+        timeout=hook_config.timeout,
+    ) as span:
+        with anyio.move_on_after(hook_config.timeout) as scope:
+            result = await hook_config.hook(candidate, **kwargs)
 
-        if result is not None and not isinstance(result, UploadVerdict):
-            raise UploadHookReturnedNonVerdict(hook_config.name, result)
+            if result is not None and not isinstance(result, UploadVerdict):
+                raise UploadHookReturnedNonVerdict(hook_config.name, result)
 
-        return result
+            span.set_attribute(
+                "verdict",
+                "accept" if result is None else result.verdict,
+            )
+            return result
 
-    # Only reached when this hook's own timeout cancelled it:  an outer
-    # cancellation propagates through 'move_on_after'.
-    assert scope.cancelled_caught
-    raise UploadHookTimedOut(hook_config.name, hook_config.timeout)
+        # Only reached when this hook's own timeout cancelled it:  an outer
+        # cancellation propagates through 'move_on_after'.
+        assert scope.cancelled_caught
+        raise UploadHookTimedOut(hook_config.name, hook_config.timeout)
 
 
 def _failure(
