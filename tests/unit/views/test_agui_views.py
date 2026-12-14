@@ -2191,6 +2191,34 @@ async def test_post_room_agui_thread_id_run_id_meta(
 
 
 @pytest.mark.anyio
+@mock.patch("soliplex.views.agui._check_user_in_room")
+async def test_get_room_agui_thread_id_run_id_feedback_w_no_feedback(
+    cuir,
+    the_threads,
+):
+    room_config = mock.create_autospec(config_rooms.RoomConfig)
+    cuir.return_value = room_config
+
+    the_installation = mock.create_autospec(installation.Installation)
+    the_room_authz = mock.create_autospec(authz.RoomAuthorizationPolicy)
+    the_logger = mock.create_autospec(loggers.LogWrapper)
+    the_threads.get_run_feedback.return_value = None
+
+    found = await agui_views.get_room_agui_thread_id_run_id_feedback(
+        room_id=TEST_ROOM_ID,
+        thread_id=TEST_THREAD_ID_UUID,
+        run_id=TEST_RUN_ID_UUID,
+        the_installation=the_installation,
+        the_threads=the_threads,
+        the_room_authz=the_room_authz,
+        the_user_claims=THE_USER_CLAIMS,
+        the_logger=the_logger,
+    )
+
+    assert found == models.AGUI_RunFeedback(feedback=None, reason=None)
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "tsgrf_side_effect, expectation",
     [

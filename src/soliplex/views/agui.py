@@ -1412,10 +1412,16 @@ async def get_room_agui_thread_id_run_id_feedback(
             detail=exc.args,
         ) from None
 
-    return models.AGUI_RunFeedback(
-        feedback=run_feedback.feedback,
-        reason=run_feedback.reason,
-    )
+    if run_feedback is not None:
+        return models.AGUI_RunFeedback(
+            feedback=run_feedback.feedback,
+            reason=run_feedback.reason,
+        )
+    else:
+        return models.AGUI_RunFeedback(
+            feedback=None,
+            reason=None,
+        )
 
 
 @util.logfire_span(
