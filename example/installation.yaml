@@ -399,6 +399,24 @@ rooms_upload_path: ../uploads/rooms
 threads_upload_path: ../uploads/threads
 
 #==========================================================================
+# Upload hooks:  checks every uploaded file passes before it is stored
+# (see 'docs/config/installation.md', "Upload Hooks").  The EICAR hook
+# rejects the anti-virus test file:  upload it to check the wiring.
+#==========================================================================
+upload_hooks:
+    timeout: 300
+    hooks:
+        - name: eicar
+          hook: soliplex.upload_hook_examples.reject_eicar_test_file
+        # - name: extensions
+        #   hook: soliplex.upload_hook_examples.allow_extensions
+        #   applies_to: room
+        #   extra_params:
+        #       extensions: [".pdf", ".md", ".txt"]
+        - name: executables
+          hook: soliplex.upload_hook_examples.reject_mime_types
+
+#==========================================================================
 # Sandbox configuration
 #==========================================================================
 sandbox_config:

@@ -53,6 +53,16 @@ UPLOADS_POST_ROOM_THREAD = "uploads post room thread"
 UPLOADS_POST_ROOM_STORE_FAILED = "uploads post room store failed"
 UPLOADS_POST_ROOM_THREAD_STORE_FAILED = "uploads post room thread store failed"
 UPLOADS_PARTIAL_NOT_REMOVED = "partial upload file not removed: %s"
+UPLOADS_PROMOTE_CROSS_DEVICE = (
+    "upload staging is on another filesystem than %s: copying it in"
+)
+UPLOADS_STAGING_SWEPT = "removed %d stale staged upload(s) from %s"
+UPLOADS_STAGING_SWEEP_FAILED = "could not sweep upload staging directory %s"
+UPLOADS_HOOK_REJECTED = "upload rejected by hook"
+UPLOADS_HOOK_FAILED = "upload hook failed"
+UPLOADS_HOOK_FAILURE_ALLOWED = "upload hook failed: upload allowed"
+UPLOADS_HOOKS_DEADLINE_EXCEEDED = "upload hooks exceeded their overall timeout"
+UPLOADS_POST_STORE_HOOK_FAILED = "upload post-store hook failed"
 
 WORKDIRS_GET_ROOM_THREAD = "workdirs get room thread"
 WORKDIRS_GET_ROOM_THREAD_FILE = "workdirs get room thread file"
@@ -260,6 +270,18 @@ AUDIT_SANDBOX_REASON_EXIT_CODE = "exit-code"
 # material to a room, changing what the room's agent and members can access.
 AUDIT_ROOM_UPLOAD_ADDED = "room upload added"
 AUDIT_ROOM_UPLOAD_DELETED = "room upload deleted"
+AUDIT_ROOM_UPLOAD_REJECTED = "room upload rejected"
+AUDIT_ROOM_UPLOAD_HOOK_FAILED = "room upload hook failed"
+
+# thread-upload audit events: a user adds a file to one of their threads.
+AUDIT_THREAD_UPLOAD_ADDED = "thread upload added"
+AUDIT_THREAD_UPLOAD_REJECTED = "thread upload rejected"
+AUDIT_THREAD_UPLOAD_HOOK_FAILED = "thread upload hook failed"
+
+# '*_upload_hook_failed' 'resolution' values: what became of the upload
+# after its hook failed ('on_error', or the overall timeout, decides).
+AUDIT_UPLOAD_HOOK_RESOLUTION_REJECTED = "rejected"
+AUDIT_UPLOAD_HOOK_RESOLUTION_ALLOWED = "allowed"
 
 # room-access audit events. 'AUDIT_ROOM_ACCESS' is the single "a principal
 # accessed room X" event, emitted across every entry path: the authenticated
@@ -399,6 +421,7 @@ class AuditLogScopes(enum.StrEnum):
     RAG_ACCESS = "rag-access"
     SANDBOX_EXEC = "sandbox-exec"
     ROOM_UPLOAD = "room-upload"
+    THREAD_UPLOAD = "thread-upload"
     ROOM_ACCESS = "room-access"
 
 
@@ -865,26 +888,103 @@ class SandboxExecAuditLog(AuditLogWrapper):
         )
 
 
-class RoomUploadAuditLog(AuditLogWrapper):
-    """Record privileged room-upload activity.
+def _upload_hook_failure_fields(
+    *,
+    hook: str,
+    error: str,
+    timed_out: bool,
+    allowed: bool,
+) -> dict[str, typing.Any]:
+    return {
+        "hook": hook,
+        "error": error,
+        "timed_out": timed_out,
+        "resolution": (
+            AUDIT_UPLOAD_HOOK_RESOLUTION_ALLOWED
+            if allowed
+            else AUDIT_UPLOAD_HOOK_RESOLUTION_REJECTED
+        ),
+    }
 
-    Adding a file to a room's shared uploads is an admin-only action that
-    changes the reference material available to the room's agent and members;
-    each successful upload is recorded for privileged-activity auditing
-    (actor 'claims', 'room_id', and the stored 'filename').
+
+class RoomUploadAuditLog(AuditLogWrapper):
+    """Record room-upload activity.
+
+    Adding a file to a room's shared uploads requires the room's 'WRITE'
+    permission (or admin access), and changes the reference material
+    available to the room's agent and members.  Each upload is recorded:
+    stored, rejected by an upload hook, or met with a failing hook (actor
+    'claims', 'room_id', the 'upload_filename', and the file's 'sha256'
+    and 'size_bytes', so a rejected file can be matched to a scanner's
+    logs without keeping it).
     """
 
     def __init__(self, claims: dict[str, typing.Any], **extra):
         extra_with_claims = {"claims": claims} | extra
         super().__init__(scope=AuditLogScopes.ROOM_UPLOAD, **extra_with_claims)
 
-    def room_upload_added(self, room_id: str, filename: str):
+    def room_upload_added(
+        self,
+        room_id: str,
+        filename: str,
+        *,
+        sha256: str,
+        size_bytes: int,
+    ):
         # NB: 'filename' is a reserved LogRecord attribute, so the stored
         # file is recorded under 'upload_filename'.
         self._succeeded(
             AUDIT_ROOM_UPLOAD_ADDED,
             room_id=room_id,
             upload_filename=filename,
+            sha256=sha256,
+            size_bytes=size_bytes,
+        )
+
+    def room_upload_rejected(
+        self,
+        room_id: str,
+        filename: str,
+        *,
+        hook: str,
+        reason: str,
+        sha256: str,
+        size_bytes: int,
+    ):
+        self._denied(
+            AUDIT_ROOM_UPLOAD_REJECTED,
+            room_id=room_id,
+            upload_filename=filename,
+            hook=hook,
+            reason=reason,
+            sha256=sha256,
+            size_bytes=size_bytes,
+        )
+
+    def room_upload_hook_failed(
+        self,
+        room_id: str,
+        filename: str,
+        *,
+        hook: str,
+        error: str,
+        timed_out: bool,
+        allowed: bool,
+        sha256: str,
+        size_bytes: int,
+    ):
+        self._failed(
+            AUDIT_ROOM_UPLOAD_HOOK_FAILED,
+            room_id=room_id,
+            upload_filename=filename,
+            sha256=sha256,
+            size_bytes=size_bytes,
+            **_upload_hook_failure_fields(
+                hook=hook,
+                error=error,
+                timed_out=timed_out,
+                allowed=allowed,
+            ),
         )
 
     def room_upload_deleted(self, room_id: str, filename: str):
@@ -894,6 +994,94 @@ class RoomUploadAuditLog(AuditLogWrapper):
             AUDIT_ROOM_UPLOAD_DELETED,
             room_id=room_id,
             upload_filename=filename,
+        )
+
+
+class ThreadUploadAuditLog(AuditLogWrapper):
+    """Record thread-upload activity.
+
+    The counterpart of 'RoomUploadAuditLog' for a file a user adds to one
+    of their own threads:  each upload is recorded, stored, rejected by an
+    upload hook, or met with a failing hook, with the same fields plus the
+    'thread_id'.  Thread uploads cannot be deleted through the API, so
+    there is no 'deleted' record.
+    """
+
+    def __init__(self, claims: dict[str, typing.Any], **extra):
+        extra_with_claims = {"claims": claims} | extra
+        super().__init__(
+            scope=AuditLogScopes.THREAD_UPLOAD,
+            **extra_with_claims,
+        )
+
+    def thread_upload_added(
+        self,
+        room_id: str,
+        thread_id: str,
+        filename: str,
+        *,
+        sha256: str,
+        size_bytes: int,
+    ):
+        # NB: 'filename' is a reserved LogRecord attribute, so the stored
+        # file is recorded under 'upload_filename'.
+        self._succeeded(
+            AUDIT_THREAD_UPLOAD_ADDED,
+            room_id=room_id,
+            thread_id=thread_id,
+            upload_filename=filename,
+            sha256=sha256,
+            size_bytes=size_bytes,
+        )
+
+    def thread_upload_rejected(
+        self,
+        room_id: str,
+        thread_id: str,
+        filename: str,
+        *,
+        hook: str,
+        reason: str,
+        sha256: str,
+        size_bytes: int,
+    ):
+        self._denied(
+            AUDIT_THREAD_UPLOAD_REJECTED,
+            room_id=room_id,
+            thread_id=thread_id,
+            upload_filename=filename,
+            hook=hook,
+            reason=reason,
+            sha256=sha256,
+            size_bytes=size_bytes,
+        )
+
+    def thread_upload_hook_failed(
+        self,
+        room_id: str,
+        thread_id: str,
+        filename: str,
+        *,
+        hook: str,
+        error: str,
+        timed_out: bool,
+        allowed: bool,
+        sha256: str,
+        size_bytes: int,
+    ):
+        self._failed(
+            AUDIT_THREAD_UPLOAD_HOOK_FAILED,
+            room_id=room_id,
+            thread_id=thread_id,
+            upload_filename=filename,
+            sha256=sha256,
+            size_bytes=size_bytes,
+            **_upload_hook_failure_fields(
+                hook=hook,
+                error=error,
+                timed_out=timed_out,
+                allowed=allowed,
+            ),
         )
 
 

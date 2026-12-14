@@ -13,6 +13,7 @@ from soliplex import authz
 from soliplex import installation
 from soliplex import loggers
 from soliplex import models
+from soliplex import upload_hooks
 from soliplex.config import rooms as config_rooms
 from soliplex.views import thread_file_uploads as thread_views
 
@@ -365,9 +366,11 @@ async def test_get_uploads_room_id_thread_thread_id_filename_w_hidden_name(
         (True, True, no_error(204)),
     ],
 )
+@mock.patch("soliplex.views.upload_storage.store_upload")
 @mock.patch("soliplex.views.agui._check_thread_ownership")
 async def test_post_uploads_room_id_thread_thread_id(
     cto,
+    store_upload,
     uploads_path,
     the_threads,
     w_sandbox,
@@ -399,6 +402,7 @@ async def test_post_uploads_room_id_thread_thread_id(
 
     the_room_authz = mock.create_autospec(authz.RoomAuthorizationPolicy)
     the_logger = mock.create_autospec(loggers.LogWrapper)
+    the_audit = mock.create_autospec(loggers.ThreadUploadAuditLog)
 
     with expectation as expected:
         response = await thread_views.post_uploads_room_id_thread_thread_id(
@@ -410,12 +414,40 @@ async def test_post_uploads_room_id_thread_thread_id(
             the_room_authz=the_room_authz,
             the_user_claims=THE_USER_CLAIMS,
             the_logger=the_logger,
+            the_audit=the_audit,
         )
 
     if not isinstance(expected, pytest.ExceptionInfo):
         assert response.status_code == expected
-        exp_file = uploads_path / "threads" / TEST_THREAD_ID_STR / exp_filename
-        assert exp_file.read_bytes() == TEST_CONTENT
+        exp_root = uploads_path / "threads"
+        store_upload.assert_awaited_once()
+        kwargs = store_upload.await_args.kwargs
+        audit = kwargs.pop("audit")
+        assert kwargs == {
+            "kind": upload_hooks.UploadKind.THREAD,
+            "room_id": TEST_ROOM_ID,
+            "thread_id": TEST_THREAD_ID_STR,
+            "upload_file": upload_file,
+            "filename": exp_filename,
+            "uploads_root": exp_root,
+            "target": exp_root / TEST_THREAD_ID_STR / exp_filename,
+            "the_installation": the_installation,
+            "the_user_claims": THE_USER_CLAIMS,
+            "the_logger": the_logger,
+            "store_failed_message": (
+                loggers.UPLOADS_POST_ROOM_THREAD_STORE_FAILED
+            ),
+        }
+        # Each audit record is bound to the room and thread.
+        for bound, method in [
+            (audit.added, the_audit.thread_upload_added),
+            (audit.rejected, the_audit.thread_upload_rejected),
+            (audit.hook_failed, the_audit.thread_upload_hook_failed),
+        ]:
+            assert bound.func is method
+            assert bound.args == (TEST_ROOM_ID, TEST_THREAD_ID_STR)
+    else:
+        store_upload.assert_not_called()
 
     cto.assert_awaited_once_with(
         room_id=TEST_ROOM_ID,
@@ -460,50 +492,15 @@ async def test_post_uploads_room_id_thread_thread_id_w_hidden_name(
             the_room_authz=mock.create_autospec(authz.RoomAuthorizationPolicy),
             the_user_claims=THE_USER_CLAIMS,
             the_logger=mock.create_autospec(loggers.LogWrapper),
+            the_audit=mock.create_autospec(loggers.ThreadUploadAuditLog),
         )
 
     assert not (uploads_path / "threads").exists()
 
 
-@pytest.mark.anyio
-@mock.patch("soliplex.util.store_upload")
-@mock.patch("soliplex.views.agui._check_thread_ownership")
-async def test_post_uploads_room_id_thread_thread_id_w_store_failure(
-    cto,
-    store_upload,
-    uploads_path,
-    the_threads,
-):
-    cto.return_value = mock.create_autospec(
-        config_rooms.RoomConfig,
-        has_sandbox=True,
-    )
-    store_upload.side_effect = OSError("No space left on device")
-    upload_file = fastapi.UploadFile(
-        file=io.BytesIO(TEST_CONTENT),
-        filename=TEST_FILENAME,
-        headers={"Content-Type": "text/plain"},
-    )
-    the_installation = mock.create_autospec(installation.Installation)
-    the_installation.threads_upload_path = str(uploads_path / "threads")
-    the_logger = mock.create_autospec(loggers.LogWrapper)
-    failed = loggers.UPLOADS_POST_ROOM_THREAD_STORE_FAILED
+@mock.patch("soliplex.views.thread_file_uploads.ThreadUploadAuditLog")
+def test_get_the_thread_upload_audit_log(tual_klass):
+    found = thread_views.get_the_thread_upload_audit_log(THE_USER_CLAIMS)
 
-    with raises_httpexc(code=500, match=f"{failed}: {TEST_FILENAME}"):
-        await thread_views.post_uploads_room_id_thread_thread_id(
-            room_id=TEST_ROOM_ID,
-            thread_id=TEST_THREAD_ID,
-            upload_file=upload_file,
-            the_installation=the_installation,
-            the_threads=the_threads,
-            the_room_authz=mock.create_autospec(authz.RoomAuthorizationPolicy),
-            the_user_claims=THE_USER_CLAIMS,
-            the_logger=the_logger,
-        )
-
-    the_logger.exception.assert_called_once_with(
-        failed,
-        room_id=TEST_ROOM_ID,
-        thread_id=TEST_THREAD_ID_STR,
-        filename=TEST_FILENAME,
-    )
+    assert found is tual_klass.return_value
+    tual_klass.assert_called_once_with(claims=THE_USER_CLAIMS)

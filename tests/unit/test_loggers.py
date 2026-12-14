@@ -17,6 +17,8 @@ SCOPE_INSTALLATION_CONFIG = loggers.AuditLogScopes.INSTALLATION_CONFIG
 SCOPE_RAG_ACCESS = loggers.AuditLogScopes.RAG_ACCESS
 SCOPE_SANDBOX_EXEC = loggers.AuditLogScopes.SANDBOX_EXEC
 SCOPE_ROOM_UPLOAD = loggers.AuditLogScopes.ROOM_UPLOAD
+SCOPE_THREAD_UPLOAD = loggers.AuditLogScopes.THREAD_UPLOAD
+SHA256 = "ab" * 32
 SCOPE_ROOM_ACCESS = loggers.AuditLogScopes.ROOM_ACCESS
 
 
@@ -929,7 +931,12 @@ def test_roomuploadauditlog_ctor(w_claims):
 def test_room_upload_added(audit_records):
     wrapper = loggers.RoomUploadAuditLog(claims=CLAIMS)
 
-    wrapper.room_upload_added("test-room", "model.md")
+    wrapper.room_upload_added(
+        "test-room",
+        "model.md",
+        sha256=SHA256,
+        size_bytes=123,
+    )
 
     _assert_audit_record(
         audit_records[-1],
@@ -941,6 +948,79 @@ def test_room_upload_added(audit_records):
             "claims": CLAIMS,
             "room_id": "test-room",
             "upload_filename": "model.md",
+            "sha256": SHA256,
+            "size_bytes": 123,
+        },
+    )
+
+
+def test_room_upload_rejected(audit_records):
+    wrapper = loggers.RoomUploadAuditLog(claims=CLAIMS)
+
+    wrapper.room_upload_rejected(
+        "test-room",
+        "model.md",
+        hook="clamav",
+        reason="EICAR",
+        sha256=SHA256,
+        size_bytes=123,
+    )
+
+    _assert_audit_record(
+        audit_records[-1],
+        message=loggers.AUDIT_ROOM_UPLOAD_REJECTED,
+        levelno=logging.ERROR,
+        outcome=loggers.AUDIT_OUTCOME_DENIED,
+        scope=SCOPE_ROOM_UPLOAD,
+        fields={
+            "claims": CLAIMS,
+            "room_id": "test-room",
+            "upload_filename": "model.md",
+            "hook": "clamav",
+            "reason": "EICAR",
+            "sha256": SHA256,
+            "size_bytes": 123,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "w_allowed, exp_resolution",
+    [
+        (False, loggers.AUDIT_UPLOAD_HOOK_RESOLUTION_REJECTED),
+        (True, loggers.AUDIT_UPLOAD_HOOK_RESOLUTION_ALLOWED),
+    ],
+)
+def test_room_upload_hook_failed(audit_records, w_allowed, exp_resolution):
+    wrapper = loggers.RoomUploadAuditLog(claims=CLAIMS)
+
+    wrapper.room_upload_hook_failed(
+        "test-room",
+        "model.md",
+        hook="clamav",
+        error="ConnectionRefusedError()",
+        timed_out=False,
+        allowed=w_allowed,
+        sha256=SHA256,
+        size_bytes=123,
+    )
+
+    _assert_audit_record(
+        audit_records[-1],
+        message=loggers.AUDIT_ROOM_UPLOAD_HOOK_FAILED,
+        levelno=logging.ERROR,
+        outcome=loggers.AUDIT_OUTCOME_ERROR,
+        scope=SCOPE_ROOM_UPLOAD,
+        fields={
+            "claims": CLAIMS,
+            "room_id": "test-room",
+            "upload_filename": "model.md",
+            "hook": "clamav",
+            "error": "ConnectionRefusedError()",
+            "timed_out": False,
+            "resolution": exp_resolution,
+            "sha256": SHA256,
+            "size_bytes": 123,
         },
     )
 
@@ -960,6 +1040,122 @@ def test_room_upload_deleted(audit_records):
             "claims": CLAIMS,
             "room_id": "test-room",
             "upload_filename": "model.md",
+        },
+    )
+
+
+# --- ThreadUploadAuditLog ------------------------------------------------
+
+
+@pytest.mark.parametrize("w_claims", [{}, CLAIMS])
+def test_threaduploadauditlog_ctor(w_claims):
+    found = loggers.ThreadUploadAuditLog(claims=w_claims)
+
+    assert found.name == loggers.SOLIPLEX_AUDIT_LOGGER_NAME
+    scope = found.extra[loggers.SOLIPLEX_AUDIT_LOGGER_SCOPE_EXTRA]
+    assert scope == SCOPE_THREAD_UPLOAD
+    assert found.extra["claims"] == w_claims
+
+
+def test_thread_upload_added(audit_records):
+    wrapper = loggers.ThreadUploadAuditLog(claims=CLAIMS)
+
+    wrapper.thread_upload_added(
+        "test-room",
+        "test-thread",
+        "model.md",
+        sha256=SHA256,
+        size_bytes=123,
+    )
+
+    _assert_audit_record(
+        audit_records[-1],
+        message=loggers.AUDIT_THREAD_UPLOAD_ADDED,
+        levelno=logging.INFO,
+        outcome=loggers.AUDIT_OUTCOME_SUCCESS,
+        scope=SCOPE_THREAD_UPLOAD,
+        fields={
+            "claims": CLAIMS,
+            "room_id": "test-room",
+            "thread_id": "test-thread",
+            "upload_filename": "model.md",
+            "sha256": SHA256,
+            "size_bytes": 123,
+        },
+    )
+
+
+def test_thread_upload_rejected(audit_records):
+    wrapper = loggers.ThreadUploadAuditLog(claims=CLAIMS)
+
+    wrapper.thread_upload_rejected(
+        "test-room",
+        "test-thread",
+        "model.md",
+        hook="pii",
+        reason="SSN found",
+        sha256=SHA256,
+        size_bytes=123,
+    )
+
+    _assert_audit_record(
+        audit_records[-1],
+        message=loggers.AUDIT_THREAD_UPLOAD_REJECTED,
+        levelno=logging.ERROR,
+        outcome=loggers.AUDIT_OUTCOME_DENIED,
+        scope=SCOPE_THREAD_UPLOAD,
+        fields={
+            "claims": CLAIMS,
+            "room_id": "test-room",
+            "thread_id": "test-thread",
+            "upload_filename": "model.md",
+            "hook": "pii",
+            "reason": "SSN found",
+            "sha256": SHA256,
+            "size_bytes": 123,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "w_allowed, exp_resolution",
+    [
+        (False, loggers.AUDIT_UPLOAD_HOOK_RESOLUTION_REJECTED),
+        (True, loggers.AUDIT_UPLOAD_HOOK_RESOLUTION_ALLOWED),
+    ],
+)
+def test_thread_upload_hook_failed(audit_records, w_allowed, exp_resolution):
+    wrapper = loggers.ThreadUploadAuditLog(claims=CLAIMS)
+
+    wrapper.thread_upload_hook_failed(
+        "test-room",
+        "test-thread",
+        "model.md",
+        hook="pii",
+        error="timed out",
+        timed_out=True,
+        allowed=w_allowed,
+        sha256=SHA256,
+        size_bytes=123,
+    )
+
+    _assert_audit_record(
+        audit_records[-1],
+        message=loggers.AUDIT_THREAD_UPLOAD_HOOK_FAILED,
+        levelno=logging.ERROR,
+        outcome=loggers.AUDIT_OUTCOME_ERROR,
+        scope=SCOPE_THREAD_UPLOAD,
+        fields={
+            "claims": CLAIMS,
+            "room_id": "test-room",
+            "thread_id": "test-thread",
+            "upload_filename": "model.md",
+            "hook": "pii",
+            "error": "timed out",
+            "timed_out": True,
+            "resolution": exp_resolution,
+            "sha256": SHA256,
+            "size_bytes": 123,
         },
     )
 

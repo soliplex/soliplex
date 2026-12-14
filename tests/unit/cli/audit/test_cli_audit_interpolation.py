@@ -126,6 +126,7 @@ class _InterpInstallationCfg(_InterpCfg):
     secrets_map: dict = dataclasses.field(default_factory=dict)
     environment: dict = dataclasses.field(default_factory=dict)
     agent_configs: list = dataclasses.field(default_factory=list)
+    upload_hooks: object = None
     logfire_config: object = None
     oidc_auth_system_configs: list = dataclasses.field(default_factory=list)
     room_configs: dict = dataclasses.field(default_factory=dict)
@@ -535,11 +536,19 @@ def test__config_interpolation_findings(w_class, exp_findings):
     assert found == exp_findings
 
 
-def test__iter_installation_interpolation_configs():
+@pytest.mark.parametrize("w_upload_hooks", [False, True])
+def test__iter_installation_interpolation_configs(w_upload_hooks):
     agent_config = _InterpCfg(id="the-agent")
+    hook_config = _InterpCfg(id="the-hook")
+    kwargs = {}
+
+    if w_upload_hooks:
+        kwargs["upload_hooks"] = mock.Mock(hooks=[hook_config])
+
     installation_config = _InterpInstallationCfg(
         id="the-installation",
         agent_configs=[agent_config],
+        **kwargs,
     )
 
     found = list(
@@ -548,7 +557,12 @@ def test__iter_installation_interpolation_configs():
         )
     )
 
-    assert found == [installation_config, agent_config]
+    expected = [installation_config, agent_config]
+
+    if w_upload_hooks:
+        expected.append(hook_config)
+
+    assert found == expected
 
 
 @pytest.mark.parametrize(

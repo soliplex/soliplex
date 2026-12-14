@@ -1294,3 +1294,12 @@ def test_roomconfig_rejects_dunder_id():
         match="__provision__",
     ):
         config_rooms.RoomConfig(**room_config_kw)
+
+
+@pytest.mark.parametrize("room_id", [".soliplex-staging", ".hidden", "."])
+def test_roomconfig_rejects_hidden_id(room_id):
+    room_config_kw = copy.deepcopy(BARE_ROOM_CONFIG_KW)
+    room_config_kw["id"] = room_id
+
+    with pytest.raises(config_exc.HiddenRoomID, match="may not start with"):
+        config_rooms.RoomConfig(**room_config_kw)

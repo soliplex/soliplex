@@ -125,6 +125,11 @@ class RoomConfig:
         if is_dunder_room_id(self.id):
             raise config_exc.ReservedDunderRoomID(self.id)
 
+        # The room's uploads live in 'rooms_upload_path / {room_id}',
+        # beside the hidden upload staging directory.
+        if self.id.startswith("."):
+            raise config_exc.HiddenRoomID(self.id)
+
         if logo_image is not None:
             self._logo_image = logo_image
 

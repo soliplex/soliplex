@@ -1,5 +1,7 @@
 import contextlib
 import datetime
+import errno
+import hashlib
 import io
 import os
 import pathlib
@@ -562,6 +564,281 @@ def test_store_upload_w_cleanup_failure(logger, temp_dir):
     )
 
 
+CONTENT = b"content" * 1000
+CONTENT_SHA256 = hashlib.sha256(CONTENT).hexdigest()
+
+
+@pytest.mark.parametrize("w_staging_path", [None, "/elsewhere/staging"])
+def test_upload_staging_dir(w_staging_path):
+    uploads_root = pathlib.Path("/uploads/rooms")
+
+    found = util.upload_staging_dir(uploads_root, w_staging_path)
+
+    if w_staging_path is None:
+        assert found == uploads_root / util.UPLOAD_STAGING_DIRNAME
+    else:
+        assert found == pathlib.Path(w_staging_path)
+
+
+def test_discard_staged_upload(temp_dir):
+    staged = temp_dir / "staged"
+    staged.write_bytes(b"x")
+
+    util.discard_staged_upload(staged)
+    util.discard_staged_upload(staged)  # already gone:  no error
+
+    assert not staged.exists()
+
+
+@mock.patch.object(util, "logger")
+def test_discard_staged_upload_w_failure(logger, temp_dir):
+    staged = temp_dir / "staged"
+
+    with mock.patch.object(
+        pathlib.Path,
+        "unlink",
+        side_effect=OSError("stuck"),
+    ):
+        util.discard_staged_upload(staged)
+
+    logger.exception.assert_called_once_with(
+        loggers.UPLOADS_PARTIAL_NOT_REMOVED,
+        staged,
+    )
+
+
+@pytest.mark.parametrize("w_chunk_bytes", [None, 1000, 3])
+def test_stage_upload(temp_dir, w_chunk_bytes):
+    source = io.BytesIO(CONTENT)
+    source.seek(3)  # copied from the start regardless
+    staging_dir = temp_dir / "uploads" / util.UPLOAD_STAGING_DIRNAME
+
+    with contextlib.ExitStack() as stack:
+        if w_chunk_bytes is not None:
+            stack.enter_context(
+                mock.patch.object(
+                    util,
+                    "_UPLOAD_COPY_CHUNK_BYTES",
+                    w_chunk_bytes,
+                )
+            )
+
+        found = util.stage_upload(source, staging_dir)
+
+    assert found.path.parent == staging_dir
+    assert found.path.read_bytes() == CONTENT
+    assert found.size_bytes == len(CONTENT)
+    assert found.sha256 == CONTENT_SHA256
+    assert list(staging_dir.iterdir()) == [found.path]
+
+
+def test_stage_upload_empty(temp_dir):
+    found = util.stage_upload(io.BytesIO(b""), temp_dir)
+
+    assert found.size_bytes == 0
+    assert found.sha256 == hashlib.sha256(b"").hexdigest()
+
+
+def test_stage_upload_w_copy_failure(temp_dir):
+    source = mock.create_autospec(io.BytesIO, instance=True)
+    source.read.side_effect = OSError("broken spool")
+
+    with pytest.raises(OSError, match="broken spool"):
+        util.stage_upload(source, temp_dir)
+
+    assert list(temp_dir.iterdir()) == []
+
+
+def _staged(temp_dir, content=CONTENT):
+    staging_dir = temp_dir / util.UPLOAD_STAGING_DIRNAME
+    return util.stage_upload(io.BytesIO(content), staging_dir)
+
+
+def test_promote_upload_wo_directory(temp_dir):
+    staged = _staged(temp_dir)
+    target = temp_dir / "room" / "a.txt"
+
+    util.promote_upload(staged, target)
+
+    assert target.read_bytes() == CONTENT
+    assert not staged.path.exists()
+    assert [path.name for path in target.parent.iterdir()] == ["a.txt"]
+
+
+def test_promote_upload_replaces_existing(temp_dir):
+    staged = _staged(temp_dir, b"new")
+    target = temp_dir / "room" / "a.txt"
+    target.parent.mkdir()
+    target.write_bytes(b"old content")
+
+    util.promote_upload(staged, target)
+
+    assert target.read_bytes() == b"new"
+
+
+@mock.patch.object(util, "logger")
+def test_promote_upload_cross_device(logger, temp_dir):
+    staged = _staged(temp_dir)
+    target = temp_dir / "room" / "a.txt"
+    real_replace = os.replace
+    calls = []
+
+    def replace(src, dst):
+        calls.append((src, dst))
+
+        if len(calls) == 1:  # the rename out of staging
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+        return real_replace(src, dst)
+
+    with mock.patch.object(os, "replace", side_effect=replace):
+        util.promote_upload(staged, target)
+
+    assert target.read_bytes() == CONTENT
+    assert not staged.path.exists()
+    # Copied in through a hidden partial, renamed onto the target.
+    (_, (partial, dst)) = calls
+    assert pathlib.Path(partial).name.startswith(util.UPLOAD_PARTIAL_PREFIX)
+    assert dst == target
+    logger.warning.assert_called_once_with(
+        loggers.UPLOADS_PROMOTE_CROSS_DEVICE,
+        target,
+    )
+
+
+def test_promote_upload_w_other_failure(temp_dir):
+    staged = _staged(temp_dir)
+    target = temp_dir / "room" / "a.txt"
+
+    with (
+        mock.patch.object(
+            os,
+            "replace",
+            side_effect=OSError(errno.EACCES, "denied"),
+        ),
+        pytest.raises(OSError, match="denied"),
+    ):
+        util.promote_upload(staged, target)
+
+    # Left for the caller to discard.
+    assert staged.path.read_bytes() == CONTENT
+    assert not target.exists()
+
+
+NOW = 1_000_000.0
+
+
+def _aged(path, age_seconds):
+    path.write_bytes(b"x")
+    os.utime(path, (NOW - age_seconds, NOW - age_seconds))
+    return path
+
+
+def test_sweep_upload_staging(temp_dir):
+    stale = _aged(temp_dir / "stale", util.UPLOAD_STAGING_MAX_AGE_SECONDS)
+    fresh = _aged(temp_dir / "fresh", 10)
+
+    found = util.sweep_upload_staging(temp_dir, now=NOW)
+
+    assert found == [stale]
+    assert not stale.exists()
+    assert fresh.exists()
+
+
+def test_sweep_upload_staging_w_max_age(temp_dir):
+    older = _aged(temp_dir / "older", 100)
+    _aged(temp_dir / "newer", 10)
+
+    found = util.sweep_upload_staging(temp_dir, 50, now=NOW)
+
+    assert found == [older]
+
+
+def test_sweep_upload_staging_wo_now(temp_dir):
+    path = temp_dir / "staged"
+    path.write_bytes(b"x")
+
+    found = util.sweep_upload_staging(temp_dir)
+
+    assert found == []
+    assert path.exists()
+
+
+def test_sweep_upload_staging_wo_directory(temp_dir):
+    found = util.sweep_upload_staging(temp_dir / "nonesuch")
+
+    assert found == []
+
+
+@pytest.mark.parametrize("w_fails_at", ["stat", "unlink"])
+def test_sweep_upload_staging_w_vanishing_entry(temp_dir, w_fails_at):
+    _aged(temp_dir / "stale", 1000)
+
+    if w_fails_at == "stat":
+        patch = mock.patch.object(
+            os.DirEntry,
+            "stat",
+            side_effect=FileNotFoundError(),
+        )
+    else:
+        patch = mock.patch.object(
+            pathlib.Path,
+            "unlink",
+            side_effect=FileNotFoundError(),
+        )
+
+    with patch:
+        found = util.sweep_upload_staging(temp_dir, 50, now=NOW)
+
+    assert found == []
+
+
+@mock.patch.object(util, "logger")
+def test_sweep_upload_staging_w_unlink_failure(logger, temp_dir):
+    stale = _aged(temp_dir / "stale", 1000)
+
+    with mock.patch.object(
+        pathlib.Path,
+        "unlink",
+        side_effect=PermissionError("denied"),
+    ):
+        found = util.sweep_upload_staging(temp_dir, 50, now=NOW)
+
+    assert found == []
+    logger.exception.assert_called_once_with(
+        loggers.UPLOADS_PARTIAL_NOT_REMOVED,
+        stale,
+    )
+
+
+@mock.patch.object(util, "logger")
+@mock.patch.object(util, "sweep_upload_staging")
+def test_sweep_upload_staging_dirs(sweep, logger):
+    one = pathlib.Path("/uploads/rooms/.soliplex-staging")
+    two = pathlib.Path("/uploads/threads/.soliplex-staging")
+    three = pathlib.Path("/unreadable")
+    removed = [one / "a", one / "b"]
+    sweep.side_effect = [removed, [], PermissionError("denied")]
+
+    util.sweep_upload_staging_dirs([one, two, one, three], 99)
+
+    # Each directory once, in order.
+    assert sweep.call_args_list == [
+        mock.call(one, 99),
+        mock.call(two, 99),
+        mock.call(three, 99),
+    ]
+    logger.info.assert_called_once_with(
+        loggers.UPLOADS_STAGING_SWEPT,
+        2,
+        one,
+    )
+    logger.exception.assert_called_once_with(
+        loggers.UPLOADS_STAGING_SWEEP_FAILED,
+        three,
+    )
+
+
 @pytest.fixture
 def mock_span():
     with mock.patch.object(
@@ -694,3 +971,81 @@ def test_serialize_sqla_json(jd):
     assert found is jd.return_value
 
     jd.assert_called_once_with(data, default=util.sqla_json_defaults)
+
+
+def test_stale_staged_uploads(temp_dir):
+    stale = _aged(temp_dir / "stale", util.UPLOAD_STAGING_MAX_AGE_SECONDS)
+    _aged(temp_dir / "fresh", 10)
+
+    found = util.stale_staged_uploads(temp_dir, now=NOW)
+
+    assert found == [stale]
+    assert stale.exists()
+
+
+def test_stale_staged_uploads_wo_now(temp_dir):
+    (temp_dir / "staged").write_bytes(b"x")
+
+    assert util.stale_staged_uploads(temp_dir, 3600) == []
+
+
+def test_stale_staged_uploads_wo_directory(temp_dir):
+    assert util.stale_staged_uploads(temp_dir / "nonesuch", now=NOW) == []
+
+
+def test_stale_upload_partials(temp_dir):
+    prefix = util.UPLOAD_PARTIAL_PREFIX
+    room = temp_dir / "room"
+    room.mkdir()
+    thread = temp_dir / "6f1c2b2e-0000-4000-8000-000000000000"
+    thread.mkdir()
+    staging = temp_dir / util.UPLOAD_STAGING_DIRNAME
+    staging.mkdir()
+
+    stale_room = _aged(room / f"{prefix}aaaa", 1000)
+    stale_thread = _aged(thread / f"{prefix}bbbb", 1000)
+    _aged(room / f"{prefix}fresh", 10)
+    _aged(room / "stored.txt", 1000)  # an upload, not a partial
+    _aged(staging / f"{prefix}hidden", 1000)  # hidden dirs not entered
+    _aged(temp_dir / "loose.txt", 1000)  # a file, not a room / thread dir
+
+    found = util.stale_upload_partials(temp_dir, 50, now=NOW)
+
+    assert sorted(found) == sorted([stale_room, stale_thread])
+
+
+def test_stale_upload_partials_wo_now(temp_dir):
+    room = temp_dir / "room"
+    room.mkdir()
+    (room / f"{util.UPLOAD_PARTIAL_PREFIX}aaaa").write_bytes(b"x")
+
+    assert util.stale_upload_partials(temp_dir, 3600) == []
+
+
+def test_stale_upload_partials_wo_directory(temp_dir):
+    assert util.stale_upload_partials(temp_dir / "nonesuch", now=NOW) == []
+
+
+@mock.patch.object(util, "logger")
+def test_remove_stale_uploads(logger, temp_dir):
+    gone = _aged(temp_dir / "gone", 0)
+    vanished = temp_dir / "vanished"
+    stuck = _aged(temp_dir / "stuck", 0)
+    real_unlink = pathlib.Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path.name == "stuck":
+            raise PermissionError("denied")
+        return real_unlink(path, *args, **kwargs)
+
+    with mock.patch.object(pathlib.Path, "unlink", unlink):
+        removed, failed = util.remove_stale_uploads([gone, vanished, stuck])
+
+    assert removed == [gone]
+    assert failed == [stuck]
+    assert not gone.exists()
+    assert stuck.exists()
+    logger.exception.assert_called_once_with(
+        loggers.UPLOADS_PARTIAL_NOT_REMOVED,
+        stuck,
+    )

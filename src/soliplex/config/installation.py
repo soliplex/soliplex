@@ -30,6 +30,7 @@ from . import routing as config_routing
 from . import secrets as config_secrets
 from . import skills as config_skills
 from . import sse_delivery as config_sse_delivery
+from . import upload_hooks as config_upload_hooks
 
 # from . import quizzes as config_quizzes
 # from . import rag as config_rag
@@ -685,6 +686,22 @@ class InstallationConfig:
     threads_upload_path: pathlib.Path | None = None
 
     #
+    # Where uploads wait while the upload hooks check them.  Unset, each
+    # upload directory stages its uploads in a hidden directory at its top
+    # ('util.UPLOAD_STAGING_DIRNAME'), beside the room / thread
+    # directories.  Must be on the same filesystem as the upload
+    # directories, so that moving a checked upload into place is one
+    # atomic rename.
+    #
+    upload_staging_path: pathlib.Path | None = None
+
+    #
+    # Installation-supplied checks on every uploaded file (virus or PII
+    # scanning, say).  'None' means no hooks.
+    #
+    upload_hooks: config_upload_hooks.UploadHooksConfig | None = None
+
+    #
     # Sandbox configuration
     #
     sandbox_config: SandboxConfig | None = None
@@ -1027,6 +1044,14 @@ class InstallationConfig:
                     sandbox_config,
                 )
 
+            upload_hooks = config_dict.pop("upload_hooks", None)
+            if upload_hooks is not None:
+                config_dict["upload_hooks"] = (
+                    config_upload_hooks.UploadHooksConfig.from_yaml(
+                        upload_hooks,
+                    )
+                )
+
             sse_delivery = config_dict.pop("sse_delivery", None)
             if sse_delivery is not None:
                 config_dict["sse_delivery"] = (
@@ -1138,6 +1163,18 @@ class InstallationConfig:
                 _installation_config=self,
             )
 
+        if self.upload_hooks is not None:
+            self.upload_hooks = dataclasses.replace(
+                self.upload_hooks,
+                hooks=[
+                    dataclasses.replace(
+                        hook_config,
+                        _installation_config=self,
+                    )
+                    for hook_config in self.upload_hooks.hooks
+                ],
+            )
+
         if self.oidc_paths is None:
             self.oidc_paths = ["./oidc"]
 
@@ -1162,6 +1199,11 @@ class InstallationConfig:
             if self.threads_upload_path is not None:
                 self.threads_upload_path = (
                     parent_dir / self.threads_upload_path
+                )
+
+            if self.upload_staging_path is not None:
+                self.upload_staging_path = (
+                    parent_dir / self.upload_staging_path
                 )
 
             self.oidc_paths = [
@@ -1243,6 +1285,12 @@ class InstallationConfig:
 
         if self.threads_upload_path:
             result["threads_upload_path"] = str(self.threads_upload_path)
+
+        if self.upload_staging_path:
+            result["upload_staging_path"] = str(self.upload_staging_path)
+
+        if self.upload_hooks is not None:
+            result["upload_hooks"] = self.upload_hooks.as_yaml
 
         if self.sandbox_config:
             result["sandbox_config"] = self.sandbox_config.as_yaml

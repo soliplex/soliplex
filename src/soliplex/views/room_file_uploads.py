@@ -1,6 +1,6 @@
+import functools
 import pathlib
 
-import anyio
 import fastapi
 from fastapi import responses
 
@@ -10,9 +10,11 @@ from soliplex import authz
 from soliplex import installation
 from soliplex import loggers
 from soliplex import models
+from soliplex import upload_hooks
 from soliplex import views
 from soliplex.views import agui as agui_views
 from soliplex.views import authz as authz_views
+from soliplex.views import upload_storage
 from soliplex.views import util as views_util
 
 router = fastapi.APIRouter(tags=["uploads"])
@@ -199,10 +201,11 @@ async def post_uploads_room(
     the_authz_logger: loggers.LogWrapper = depend_the_authz_logger,
     the_audit: RoomUploadAuditLog = depend_the_room_upload_audit_log,
 ) -> fastapi.Response:
-    """Upload a file for a thread within the given room
+    """Upload a file to the given room
 
     Body of request must be a file matching the `Content-Type' header
-    of the request.
+    of the request.  The file passes through the installation's upload
+    hooks before it is stored (see 'upload_storage.store_upload').
 
     Requires room 'WRITE' permission (or admin access):  'READ' access
     is not required, allowing narrowly-scoped automation tokens to push
@@ -259,28 +262,32 @@ async def post_uploads_room(
             detail=f"Upload filename starts with '.': {stripped_filename}",
         )
 
-    upload_target = pathlib.Path(uploads_path) / room_id / stripped_filename
-    try:
-        await anyio.to_thread.run_sync(
-            views_util.store_upload,
-            upload_file.file,
-            upload_target,
-        )
-    except OSError:
-        the_logger.exception(
-            loggers.UPLOADS_POST_ROOM_STORE_FAILED,
-            room_id=room_id,
-            filename=stripped_filename,
-        )
-        raise fastapi.HTTPException(
-            status_code=500,
-            detail=(
-                f"{loggers.UPLOADS_POST_ROOM_STORE_FAILED}: "
-                f"{stripped_filename}"
-            ),
-        ) from None
+    uploads_root = pathlib.Path(uploads_path)
 
-    the_audit.room_upload_added(room_id=room_id, filename=stripped_filename)
+    await upload_storage.store_upload(
+        kind=upload_hooks.UploadKind.ROOM,
+        room_id=room_id,
+        thread_id=None,
+        upload_file=upload_file,
+        filename=stripped_filename,
+        uploads_root=uploads_root,
+        target=uploads_root / room_id / stripped_filename,
+        the_installation=the_installation,
+        the_user_claims=the_user_claims,
+        the_logger=the_logger,
+        audit=upload_storage.UploadAudit(
+            added=functools.partial(the_audit.room_upload_added, room_id),
+            rejected=functools.partial(
+                the_audit.room_upload_rejected,
+                room_id,
+            ),
+            hook_failed=functools.partial(
+                the_audit.room_upload_hook_failed,
+                room_id,
+            ),
+        ),
+        store_failed_message=loggers.UPLOADS_POST_ROOM_STORE_FAILED,
+    )
 
     return fastapi.Response(status_code=204)
 

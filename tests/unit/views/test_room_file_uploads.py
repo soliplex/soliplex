@@ -11,6 +11,7 @@ from soliplex import authz
 from soliplex import installation
 from soliplex import loggers
 from soliplex import models
+from soliplex import upload_hooks
 from soliplex.config import rooms as config_rooms
 from soliplex.views import room_file_uploads as room_views
 
@@ -380,9 +381,11 @@ def test_get_the_room_upload_audit_log(rual_klass):
         ),
     ],
 )
+@mock.patch("soliplex.views.upload_storage.store_upload")
 @mock.patch("soliplex.views.room_file_uploads.has_write_access_to_room")
 async def test_post_uploads_room(
     hwatr,
+    store_upload,
     uploads_path,
     w_has_write,
     w_upload_path,
@@ -429,12 +432,31 @@ async def test_post_uploads_room(
 
     if not isinstance(expected, pytest.ExceptionInfo):
         assert response.status_code == expected
-        exp_file = uploads_path / "rooms" / TEST_ROOM_ID / exp_filename
-        assert exp_file.read_bytes() == TEST_CONTENT
-        the_audit.room_upload_added.assert_called_once_with(
-            room_id=TEST_ROOM_ID,
-            filename=exp_filename,
-        )
+        exp_root = uploads_path / "rooms"
+        store_upload.assert_awaited_once()
+        kwargs = store_upload.await_args.kwargs
+        audit = kwargs.pop("audit")
+        assert kwargs == {
+            "kind": upload_hooks.UploadKind.ROOM,
+            "room_id": TEST_ROOM_ID,
+            "thread_id": None,
+            "upload_file": upload_file,
+            "filename": exp_filename,
+            "uploads_root": exp_root,
+            "target": exp_root / TEST_ROOM_ID / exp_filename,
+            "the_installation": the_installation,
+            "the_user_claims": THE_USER_CLAIMS,
+            "the_logger": the_logger,
+            "store_failed_message": loggers.UPLOADS_POST_ROOM_STORE_FAILED,
+        }
+        # Each audit record is bound to the room.
+        for bound, method in [
+            (audit.added, the_audit.room_upload_added),
+            (audit.rejected, the_audit.room_upload_rejected),
+            (audit.hook_failed, the_audit.room_upload_hook_failed),
+        ]:
+            assert bound.func is method
+            assert bound.args == (TEST_ROOM_ID,)
         # The config lookup consults no authz policy:  room 'WRITE'
         # (checked above) or admin alone suffices to upload.
         the_installation.get_room_config.assert_called_once_with(
@@ -442,9 +464,9 @@ async def test_post_uploads_room(
             user=THE_USER_CLAIMS,
         )
     else:
-        # Denied by a gate, or uploads not configured:  no upload
-        # occurred, and therefore there is no audit record of one.
-        the_audit.room_upload_added.assert_not_called()
+        # Denied by a gate, or uploads not configured:  nothing was
+        # stored, and therefore there is no audit record of it.
+        store_upload.assert_not_called()
 
         if not w_has_write:
             # Denied by the permission gate, which precedes the lookup.
@@ -554,50 +576,6 @@ async def test_post_uploads_room_w_hidden_name(
         )
 
     assert not (uploads_path / "rooms").exists()
-    the_audit.room_upload_added.assert_not_called()
-
-
-@pytest.mark.anyio
-@mock.patch("soliplex.util.store_upload")
-@mock.patch("soliplex.views.room_file_uploads.has_write_access_to_room")
-async def test_post_uploads_room_w_store_failure(
-    hwatr,
-    store_upload,
-    uploads_path,
-):
-    hwatr.return_value = True
-    store_upload.side_effect = OSError("No space left on device")
-    upload_file = fastapi.UploadFile(
-        file=io.BytesIO(TEST_CONTENT),
-        filename=TEST_FILENAME,
-        headers={"Content-Type": "text/plain"},
-    )
-    the_installation = mock.create_autospec(installation.Installation)
-    the_installation.rooms_upload_path = str(uploads_path / "rooms")
-    the_logger = mock.create_autospec(loggers.LogWrapper)
-    the_audit = mock.create_autospec(loggers.RoomUploadAuditLog)
-
-    with raises_httpexc(
-        code=500,
-        match=f"{loggers.UPLOADS_POST_ROOM_STORE_FAILED}: {TEST_FILENAME}",
-    ):
-        await room_views.post_uploads_room(
-            room_id=TEST_ROOM_ID,
-            upload_file=upload_file,
-            the_installation=the_installation,
-            the_admin_users=mock.create_autospec(authz.AdminUserPolicy),
-            the_room_authz=mock.create_autospec(authz.RoomAuthorizationPolicy),
-            the_user_claims=THE_USER_CLAIMS,
-            the_logger=the_logger,
-            the_authz_logger=mock.create_autospec(loggers.LogWrapper),
-            the_audit=the_audit,
-        )
-
-    the_logger.exception.assert_called_once_with(
-        loggers.UPLOADS_POST_ROOM_STORE_FAILED,
-        room_id=TEST_ROOM_ID,
-        filename=TEST_FILENAME,
-    )
     the_audit.room_upload_added.assert_not_called()
 
 

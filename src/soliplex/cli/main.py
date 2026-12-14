@@ -23,6 +23,7 @@ from soliplex.cli import room_authz
 from soliplex.cli import serve
 from soliplex.cli import service_token
 from soliplex.cli import types
+from soliplex.cli import uploads
 from soliplex.config import installation as config_installation
 
 the_cli = typer.Typer(
@@ -103,6 +104,7 @@ the_cli.add_typer(admin_users.app)
 the_cli.add_typer(room_authz.app)
 the_cli.add_typer(ollama.app)
 the_cli.add_typer(service_token.app)
+the_cli.add_typer(uploads.app)
 
 
 misc_app = typer.Typer()
