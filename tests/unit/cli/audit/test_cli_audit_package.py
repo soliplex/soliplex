@@ -75,6 +75,7 @@ def test_cli_log_config_from_env(
 @mock.patch("soliplex.cli.audit.ollama._audit_ollama_section")
 @mock.patch("soliplex.cli.audit.logfire._audit_logfire_section")
 @mock.patch("soliplex.cli.audit.logging._audit_logging_section")
+@mock.patch("soliplex.cli.audit.uploads._audit_uploads_section")
 @mock.patch("soliplex.cli.audit.skills._audit_skills_section")
 @mock.patch("soliplex.cli.audit.quizzes._audit_quizzes_section")
 @mock.patch("soliplex.cli.audit.completions._audit_completions_section")
@@ -98,6 +99,7 @@ def test_audit_all(
     _audit_completions_section,
     _audit_quizzes_section,
     _audit_skills_section,
+    _audit_uploads_section,
     _audit_logging_section,
     _audit_logfire_section,
     _audit_ollama_section,
@@ -121,6 +123,7 @@ def test_audit_all(
         _audit_completions_section.return_value = {"completions": None}
         _audit_quizzes_section.return_value = {"quizzes": None}
         _audit_skills_section.return_value = {"skills": None}
+        _audit_uploads_section.return_value = {"uploads": None}
         _audit_logging_section.return_value = {"logging": None}
         _audit_logfire_section.return_value = {"logfire": None}
         _audit_ollama_section.return_value = {"ollama": None}
@@ -137,6 +140,7 @@ def test_audit_all(
             "completions": None,
             "quizzes": None,
             "skills": None,
+            "uploads": None,
             "logging": None,
             "logfire": None,
             "ollama": None,
@@ -153,6 +157,7 @@ def test_audit_all(
         _audit_completions_section.return_value = {}
         _audit_quizzes_section.return_value = {}
         _audit_skills_section.return_value = {}
+        _audit_uploads_section.return_value = {}
         _audit_logging_section.return_value = {}
         _audit_logfire_section.return_value = {}
         _audit_ollama_section.return_value = {}
@@ -173,6 +178,7 @@ def test_audit_all(
     _audit_room_authz_section.assert_called_once_with(ctx, installation_path)
     _audit_completions_section.assert_called_once_with(ctx, installation_path)
     _audit_quizzes_section.assert_called_once_with(ctx, installation_path)
+    _audit_uploads_section.assert_called_once_with(ctx, installation_path)
     _audit_skills_section.assert_called_once_with(ctx, installation_path)
     _audit_logging_section.assert_called_once_with(ctx, installation_path)
     _audit_logfire_section.assert_called_once_with(ctx, installation_path)

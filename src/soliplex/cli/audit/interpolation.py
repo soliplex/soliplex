@@ -363,6 +363,9 @@ def _iter_installation_interpolation_configs(installation_config):
     yield installation_config
     yield from installation_config.agent_configs
 
+    if installation_config.upload_hooks is not None:
+        yield from installation_config.upload_hooks.hooks
+
 
 def _iter_room_interpolation_configs(room_config):
     """Yield the configs whose markers belong to a room's YAML."""

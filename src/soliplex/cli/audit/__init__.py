@@ -22,6 +22,7 @@ from soliplex.cli.audit import room_authz as audit_room_authz
 from soliplex.cli.audit import rooms as audit_rooms
 from soliplex.cli.audit import secrets as audit_secrets
 from soliplex.cli.audit import skills as audit_skills
+from soliplex.cli.audit import uploads as audit_uploads
 
 AUDIT_HELP = "Audit a Soliplex installation configuration"
 
@@ -105,6 +106,7 @@ def audit_all(
     )
     errors |= audit_quizzes._audit_quizzes_section(ctx, installation_path)
     errors |= audit_skills._audit_skills_section(ctx, installation_path)
+    errors |= audit_uploads._audit_uploads_section(ctx, installation_path)
     errors |= audit_logging._audit_logging_section(ctx, installation_path)
     errors |= audit_logfire._audit_logfire_section(ctx, installation_path)
     errors |= audit_ollama._audit_ollama_section(ctx, installation_path)
@@ -123,6 +125,7 @@ app.command("room-authz")(audit_room_authz.audit_room_authz)
 app.command("completions")(audit_completions.audit_completions)
 app.command("quizzes")(audit_quizzes.audit_quizzes)
 app.command("skills")(audit_skills.audit_skills)
+app.command("uploads")(audit_uploads.audit_uploads)
 app.command("logging")(audit_logging.audit_logging)
 app.command("logfire")(audit_logfire.audit_logfire)
 app.command("ollama")(audit_ollama.audit_ollama)

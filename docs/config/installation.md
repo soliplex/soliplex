@@ -376,6 +376,171 @@ entirely can **disable room uploads** by leaving `rooms_upload_path` unset: the
 room-upload endpoint then returns `405` for `POST`, and no `room` volume
 is mounted into the sandbox.
 
+An upload in progress is never visible in the sandbox: it is written to a
+staging directory outside the mounted room / thread directories, and moved
+into place only once the [upload hooks](#upload-hooks) have accepted it.
+
+## Upload Hooks
+
+Upload hooks let an installation check every file uploaded to a room
+(`POST /v1/uploads/{room_id}`) or a thread
+(`POST /v1/uploads/{room_id}/thread/{thread_id}`) with its own code, such as
+a virus scanner or a PII detector, and refuse the files that fail.
+
+### How an upload is stored
+
+1. The file is written to a **staging directory**, on the same filesystem
+   as the upload directories but outside every room / thread directory. By
+   default each upload directory has its own, a hidden `.soliplex-staging`
+   directory at its top (beside the room / thread directories); set
+   `upload_staging_path` to put it elsewhere. Nothing lists, downloads, or
+   mounts the staging directory: not the API, the agent's upload tools, or
+   the sandbox.
+2. The `pre_store` hooks run on the staged file, in the order configured.
+   The first to reject the upload stops the chain.
+3. If every hook accepts it, the file is renamed into place in one step,
+   replacing any file of the same name. Otherwise the staged file is
+   deleted and the client gets an error; a file of the same name already in
+   place is left as it was.
+4. The `post_store` hooks then run on the stored file (to notify or index,
+   say). They cannot reject it, and their failures are only logged.
+
+So no byte of an upload is in a room or thread directory until every
+`pre_store` hook has accepted it.
+
+Room IDs may not start with `.`, so no room can be named
+`.soliplex-staging`. Staged files left by a crash are removed when the
+server starts, once they are an hour old (old enough that no upload can
+still be in flight in another worker).
+[`soliplex-cli uploads sweep`](../server/cli.md#uploads-sweep) removes
+them on demand, along with `.soliplex-upload-*` partial files left in room
+/ thread directories by earlier releases.
+
+### Configuration
+
+```yaml
+upload_hooks:
+  timeout: 300                    # seconds for all 'pre_store' hooks
+  hooks:
+    - name: clamav
+      hook: mycompany.soliplex_hooks.clamav_scan
+      stage: pre_store            # 'pre_store' (default) | 'post_store'
+      applies_to: [room, thread]  # default: both
+      timeout: 120                # seconds for this hook (optional)
+      on_error: reject            # 'reject' (default) | 'allow'
+      extra_params:
+        socket: /run/clamav/clamd.sock
+        api_key: "secret:CLAMAV_API_KEY"
+
+# Optional:  must be on the same filesystem as the upload directories.
+upload_staging_path: ../uploads/staging
+```
+
+- `timeout` (default `300`) bounds all the `pre_store` hooks together, for
+  one upload. Past it the upload is refused, **whatever the running hook's
+  `on_error` says**. Keep it below any request timeout in front of
+  Soliplex (a reverse proxy, a load balancer), or that will cut the
+  request off first, with a less useful error.
+- `hooks` lists the hooks, which run in this order. Hooks are configured
+  for the whole installation; a hook which should treat rooms differently
+  can read the room ID it is given.
+
+Each hook takes:
+
+- `name`, which identifies the hook in logs, audit records, and errors,
+  and must be unique.
+- `hook`, the dotted name of the hook callable.
+- `stage` and `applies_to`, as shown above.
+- `timeout` (optional), which bounds this hook alone: it gets the smaller
+  of this and the time left from the overall `timeout`.
+- `on_error`, which decides what a *failing* hook (one which raises, times
+  out, or returns anything but a verdict) means for the upload: `reject`
+  refuses it, `allow` stores it anyway, recording the failure.
+- `extra_params`, passed to the hook as keyword arguments. String values
+  may use `secret:` and `env:` markers (see
+  [interpolation](#installation-secret-environment-interpolation)).
+
+### Responses
+
+| Outcome | Status | Detail |
+| --- | --- | --- |
+| Stored | `204` | |
+| A hook rejected the upload | the hook's, `422` by default | the hook's public detail, `Upload rejected` by default |
+| A hook failed, with `on_error: reject` | `503`, with `Retry-After` | `Upload could not be checked: try again later` |
+| The hooks exceeded `timeout` | `503`, with `Retry-After` | `Upload check took too long: try again later` |
+
+A hook's reason for rejecting a file (a signature name, say) is logged and
+audited, but not returned to the client unless the hook puts it in its
+public detail.
+
+Every upload, room or thread, is audited (scopes `room-upload` and
+`thread-upload`): stored, rejected, or met with a failing hook, with the
+file's SHA-256 and size, so a rejected file can be matched to a scanner's
+logs without keeping it.
+
+### Writing a hook
+
+A hook is an `async` callable taking the upload as an
+`soliplex.upload_hooks.UploadCandidate`, plus its `extra_params`, and
+returning a `soliplex.upload_hooks.UploadVerdict` (or `None`, to accept):
+
+```python
+from soliplex.upload_hooks import UploadCandidate, UploadVerdict
+
+
+async def reject_large_spreadsheets(
+    candidate: UploadCandidate,
+    *,
+    max_bytes: int,
+) -> UploadVerdict:
+    if candidate.filename.endswith(".xlsx") and (
+        candidate.size_bytes > max_bytes
+    ):
+        return UploadVerdict.reject(
+            f"spreadsheet of {candidate.size_bytes} bytes",
+            public_detail="Spreadsheets are limited in size",
+        )
+
+    return UploadVerdict.accept()
+```
+
+`UploadCandidate` carries the upload's `kind` (`room` or `thread`),
+`room_id`, `thread_id`, `filename` and `content_type` (both as the client
+sent them: do not trust them), `path` (the staged file: do not modify it),
+`size_bytes`, `sha256`, and the uploader's `user_claims`.
+
+`UploadVerdict.reject(reason, *, public_detail=..., status_code=...)` takes
+a `status_code` from `400` to `499` (`422` by default).
+
+- A hook which needs the installation configuration declares a keyword-only
+  `installation_config` argument.
+- A hook which calls a blocking scanner should run it in a worker thread
+  (`anyio.to_thread.run_sync`), not on the event loop.
+- `soliplex.upload_hook_examples` has three examples:
+  `reject_eicar_test_file`, which rejects the
+  [EICAR anti-virus test file](https://www.eicar.org/download-anti-malware-testfile/)
+  (to check that a deployment's hooks are wired up); `allow_extensions`,
+  which takes an `extensions` list; and `reject_mime_types`, which blocks
+  executables with `415`.
+- `reject_mime_types` rejects a file whose declared `Content-Type`, or
+  whose type detected from its leading bytes, is in its `mime_types` list.
+  The list defaults to the common executable types; detection recognizes
+  Windows PE / DOS, ELF and Mach-O executables, and scripts starting with
+  `#!`. It does not look inside archives or documents.
+
+### What upload hooks do not check
+
+Hooks check files as they are uploaded through the API. They do not check:
+
+- files attached to AG-UI chat messages (inline data or URLs), which are
+  sent to the model and saved with the run;
+- files an operator copies or links into an upload directory directly;
+- files uploaded before the hooks were configured;
+- stored files which a later scanner update would flag.
+
+Scanning those (a scheduled scan of the upload directories, say) is left to
+the operator.
+
 ## AG-UI SSE Delivery
 
 The optional `sse_delivery` stanza declares *named* delivery profiles: how

@@ -1,6 +1,7 @@
 import contextlib
 import dataclasses
 import logging
+import pathlib
 import sqlite3
 import threading
 import warnings
@@ -20,6 +21,7 @@ from soliplex import installation
 from soliplex import loggers
 from soliplex import models
 from soliplex import secrets
+from soliplex import upload_hooks
 from soliplex import util
 from soliplex.agui import schema as agui_schema
 from soliplex.authz import schema as authz_schema
@@ -653,6 +655,67 @@ def test_installation_threads_upload_path():
     the_installation = installation.Installation(i_config)
 
     assert the_installation.threads_upload_path is i_config.threads_upload_path
+
+
+def test_installation_upload_staging_path():
+    i_config = mock.create_autospec(config_installation.InstallationConfig)
+    the_installation = installation.Installation(i_config)
+
+    assert the_installation.upload_staging_path is i_config.upload_staging_path
+
+
+@pytest.mark.parametrize("w_rooms", [False, True])
+@pytest.mark.parametrize("w_threads", [False, True])
+@pytest.mark.parametrize("w_staging", [False, True])
+def test_installation_upload_staging_dirs(w_rooms, w_threads, w_staging):
+    rooms = pathlib.Path("/uploads/rooms")
+    threads = pathlib.Path("/uploads/threads")
+    staging = pathlib.Path("/staging")
+    i_config = mock.create_autospec(
+        config_installation.InstallationConfig,
+        rooms_upload_path=rooms if w_rooms else None,
+        threads_upload_path=threads if w_threads else None,
+        upload_staging_path=staging if w_staging else None,
+    )
+    the_installation = installation.Installation(i_config)
+
+    found = the_installation.upload_staging_dirs
+
+    if w_staging:
+        # Both upload directories share the one staging directory.
+        expected = [staging] if (w_rooms or w_threads) else []
+    else:
+        expected = [
+            root / util.UPLOAD_STAGING_DIRNAME
+            for root, configured in [(rooms, w_rooms), (threads, w_threads)]
+            if configured
+        ]
+
+    assert found == expected
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("w_stage", ["pre", "post"])
+async def test_installation_run_upload_hooks(w_stage):
+    i_config = mock.create_autospec(config_installation.InstallationConfig)
+    the_installation = installation.Installation(i_config)
+    candidate = object()
+    func_name = f"run_{w_stage}_store_hooks"
+
+    with mock.patch.object(
+        upload_hooks,
+        func_name,
+        new_callable=mock.AsyncMock,
+    ) as run_hooks:
+        method = getattr(the_installation, f"run_{w_stage}_store_upload_hooks")
+        found = await method(candidate)
+
+    assert found is run_hooks.return_value
+    run_hooks.assert_awaited_once_with(
+        candidate,
+        i_config.upload_hooks,
+        installation_config=i_config,
+    )
 
 
 def test_installation_sandbox_workdirs_path():
@@ -1804,6 +1867,7 @@ def test__log_config_warnings(caplog, w_records, exp_args):
     ],
 )
 @pytest.mark.parametrize("w_multiple_writers", [None, False, True])
+@mock.patch("soliplex.util.sweep_upload_staging_dirs")
 @mock.patch("soliplex.alembic_migrations.ensure_current_engine")
 @mock.patch("soliplex.loggers.ProcessLifetimeAuditLog")
 @mock.patch("soliplex.installation._log_config_warnings")
@@ -1825,6 +1889,7 @@ async def test_lifespan(
     lcw,
     plal_klass,
     ensure_current_engine,
+    sweep_upload_staging_dirs,
     mcp_apps,
     temp_dir,
     w_no_auth_mode,
@@ -1860,6 +1925,9 @@ async def test_lifespan(
         logging_config=w_ic_logging_config,
         thread_persistence_async_dburi=ASYNC_ENGINE_URL,
         authorization_async_dburi=ASYNC_ENGINE_URL,
+        rooms_upload_path=temp_dir / "rooms",
+        threads_upload_path=None,
+        upload_staging_path=None,
     )
     i_config.reload_configurations.side_effect = lambda: warnings.warn(
         "old stanza", DeprecationWarning, stacklevel=1
@@ -1977,6 +2045,11 @@ root:
         auth_disabled=True,
         url_safe_token_secret=URL_SAFE_TOKEN_SECRET_KEY,
         max_token_age_secs=7200,
+    )
+
+    # Stale staged uploads are swept once, at startup.
+    sweep_upload_staging_dirs.assert_called_once_with(
+        [temp_dir / "rooms" / util.UPLOAD_STAGING_DIRNAME],
     )
 
     plal_klass.assert_called_once_with()

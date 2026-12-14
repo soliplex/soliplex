@@ -413,10 +413,13 @@ below for output details and JSON-error shapes.
     load-time validation errors, and every skill found under each
     configured filesystem skills path is run through the full
     `skills_ref` validator.
-11. **Python logging** — if a `logging_config_file` is configured, it
+11. **Upload hooks and staging** — the configured upload hooks are
+    listed, and their timeouts and the upload staging directory are
+    checked. (See [`audit uploads`](#audit-uploads).)
+12. **Python logging** — if a `logging_config_file` is configured, it
     parses as YAML and the logging headers / claims maps are printed.
-12. **Logfire** — the Logfire config (if any) is printed for review.
-13. **Ollama** — for each Ollama server URL referenced by the
+13. **Logfire** — the Logfire config (if any) is printed for review.
+14. **Ollama** — for each Ollama server URL referenced by the
     installation, the available-models list is fetched and compared
     against the models the installation requires. Unreachable servers
     and missing models are flagged. (See [`audit ollama`](#audit-ollama)
@@ -1469,6 +1472,63 @@ Audit a directory-style installation:
 ```bash
 soliplex-cli audit skills example/
 ```
+
+### `audit uploads`
+
+List the installation's [upload hooks](../config/installation.md#upload-hooks)
+and check them, and the upload staging directory.
+
+```bash
+soliplex-cli audit [OPTIONS] uploads [INSTALLATION_CONFIG_PATH]
+```
+
+See [Group Options](#group-options) for the available `[OPTIONS]`.
+
+#### Positional Argument
+
+- `INSTALLATION_CONFIG_PATH` — path to the installation configuration.
+  May be a YAML file, or a directory containing an `installation.yaml`.
+  If omitted, falls back to the `SOLIPLEX_INSTALLATION_PATH` environment
+  variable.
+
+#### Output
+
+The overall `pre_store` timeout, then one line per hook:
+
+```text
+Overall 'pre_store' timeout: 300.0s
+- clamav: pre_store (room, thread), on_error: reject
+```
+
+A `pre_store` hook with `on_error: allow` gets a `NOTE:` (uploads are stored
+when it fails). These get a `WARNING:`, which does not change the exit
+status:
+
+- once any `pre_store` hook is configured, a kind of upload (room or
+  thread) which none applies to, and so is stored unchecked;
+- once any `pre_store` hook is configured, that files attached to AG-UI
+  chat messages bypass the hooks;
+- an `upload_staging_path` inside a room or thread directory, where staged
+  files are listed, served, and mounted into the sandbox before they are
+  checked.
+
+These are reported as errors:
+
+- a `pre_store` hook whose own `timeout` exceeds the overall one, which can
+  therefore never apply;
+- an upload directory whose staging directory is on another filesystem
+  (checked through the nearest existing directories), so that checked
+  uploads are copied into place rather than renamed.
+
+Hooks which cannot be imported, and invalid hook settings, fail when the
+installation configuration loads.
+
+#### Exit Status
+
+- `0` — no errors.
+- `1` — any of the errors above. In `--quiet` mode, they are printed as
+  JSON on stdout before exit, under the top-level keys
+  `upload_hook_timeouts` and `upload_staging_cross_device`.
 
 ### `audit logging`
 
@@ -3458,6 +3518,55 @@ soliplex-cli service-token mint example/installation.yaml \
   --claims '{"preferred_username": "ci-bot"}' --expires-in 5m --quiet |
   soliplex-cli service-token validate example/installation.yaml --quiet |
   jq -r .preferred_username
+```
+
+## `uploads`
+
+Maintains the upload directories.
+
+### `uploads sweep`
+
+Removes files a crashed upload left behind: staged uploads in each
+`.soliplex-staging` directory, and `.soliplex-upload-*` partial files in
+the room / thread directories (left by releases before upload staging, or
+by a cross-device move). The server sweeps the staging directories as it
+starts, but nothing else removes the partial files.
+
+Only files older than `--max-age` are touched, so the command is safe to
+run beside a live server. Stored uploads are never touched.
+
+```bash
+soliplex-cli uploads sweep <installation_path> [--max-age 1h] [--dry-run]
+```
+
+#### Positional Argument
+
+- `installation_path`: path to the installation directory or YAML file
+  (env var `SOLIPLEX_INSTALLATION_PATH`).
+
+#### Options
+
+- `--max-age DURATION`: only remove files older than this: an integer
+  followed by `s`, `m`, `h`, `d` or `w` (default `1h`, at least `60s`).
+- `--dry-run`: list the files which would be removed, and remove nothing.
+
+#### Output and Exit Status
+
+Each file removed (or, with `--dry-run`, to be removed) is printed to
+stdout, one per line; a count follows on stderr.
+
+- `0`: every stale file was removed (or listed).
+- `1`: some files could not be removed; each is named on stderr.
+- `2`: a usage error, such as a `--max-age` below `60s`.
+
+#### Examples
+
+```bash
+# See what would go
+soliplex-cli uploads sweep example/installation.yaml --dry-run
+
+# Remove anything a day old
+soliplex-cli uploads sweep example/installation.yaml --max-age 1d
 ```
 
 ## `ollama`

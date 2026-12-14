@@ -9,6 +9,7 @@ from unittest import mock
 import _test_features as agui_features
 import _test_metaconfig
 import _test_middleware
+import _test_upload_hooks
 import pytest
 import yaml
 from haiku.rag import config as hr_config_module
@@ -2593,6 +2594,63 @@ def test_installationconfig_from_yaml_rejects_legacy_upload_path(temp_dir):
 
     assert "rooms_upload_path" in str(exc.value)
     assert "threads_upload_path" in str(exc.value)
+
+
+W_UPLOAD_HOOKS_INSTALLATION_CONFIG_YAML = f"""\
+id: "{INSTALLATION_ID}"
+rooms_upload_path: "{ROOMS_UPLOAD_PATH}"
+upload_staging_path: "uploads/staging"
+upload_hooks:
+    timeout: 60
+    hooks:
+        - name: "accept"
+          hook: "_test_upload_hooks.accept_hook"
+        - name: "post"
+          hook: "_test_upload_hooks.none_hook"
+          stage: "post_store"
+          extra_params:
+              token: "secret:SCANNER_TOKEN"
+"""
+
+
+def test_installationconfig_from_yaml_w_upload_hooks(temp_dir):
+    yaml_file = temp_dir / "installation.yaml"
+    yaml_file.write_text(W_UPLOAD_HOOKS_INSTALLATION_CONFIG_YAML)
+    config_dict = yaml.safe_load(W_UPLOAD_HOOKS_INSTALLATION_CONFIG_YAML)
+
+    found = config_installation.InstallationConfig.from_yaml(
+        yaml_file,
+        config_dict,
+    )
+
+    # Resolved against the config file's directory, like the upload paths.
+    assert found.upload_staging_path == temp_dir / "uploads" / "staging"
+
+    upload_hooks = found.upload_hooks
+    assert upload_hooks.timeout == 60
+    accept, post = upload_hooks.hooks
+    assert accept.hook is _test_upload_hooks.accept_hook
+    assert post.hook is _test_upload_hooks.none_hook
+    assert post.extra_params == {"token": "secret:SCANNER_TOKEN"}
+
+    # Each hook carries the installation config, to resolve its markers.
+    assert accept._installation_config is found
+    assert post._installation_config is found
+
+    as_yaml = found.as_yaml
+    assert as_yaml["upload_staging_path"] == str(found.upload_staging_path)
+    assert as_yaml["upload_hooks"] == upload_hooks.as_yaml
+
+
+def test_installationconfig_wo_upload_hooks():
+    found = config_installation.InstallationConfig(id=INSTALLATION_ID)
+
+    assert found.upload_staging_path is None
+    assert found.upload_hooks is None
+
+    as_yaml = found.as_yaml
+    assert "upload_staging_path" not in as_yaml
+    assert "upload_hooks" not in as_yaml
 
 
 def test_installationconfig_from_yaml_reraises_nested_from_yaml_exception(

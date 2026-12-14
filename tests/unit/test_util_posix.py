@@ -52,3 +52,14 @@ def test_store_upload_owner_only(tmp_path):  # pragma: NO COVER
     util.store_upload(source, target)
 
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+@_platform.requires_posix_file_modes
+def test_stage_upload_owner_only(tmp_path):  # pragma: NO COVER
+    source = io.BytesIO(b"uploaded")
+    staging_dir = tmp_path / util.UPLOAD_STAGING_DIRNAME
+
+    found = util.stage_upload(source, staging_dir)
+
+    assert stat.S_IMODE(found.path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(staging_dir.stat().st_mode) == 0o700

@@ -23,6 +23,7 @@ from soliplex import alembic_migrations
 from soliplex import authz
 from soliplex import loggers
 from soliplex import mcp_server
+from soliplex import upload_hooks
 from soliplex import util
 from soliplex.authz import schema as authz_schema
 from soliplex.config import agents as config_agents
@@ -346,6 +347,50 @@ class Installation:
     @property
     def threads_upload_path(self) -> pathlib.Path | None:
         return self._config.threads_upload_path
+
+    @property
+    def upload_staging_path(self) -> pathlib.Path | None:
+        return self._config.upload_staging_path
+
+    @property
+    def upload_staging_dirs(self) -> list[pathlib.Path]:
+        """The staging directories of the configured upload directories"""
+        return list(
+            dict.fromkeys(
+                util.upload_staging_dir(uploads_root, self.upload_staging_path)
+                for uploads_root in (
+                    self.rooms_upload_path,
+                    self.threads_upload_path,
+                )
+                if uploads_root is not None
+            )
+        )
+
+    async def run_pre_store_upload_hooks(
+        self,
+        candidate: upload_hooks.UploadCandidate,
+    ) -> list[upload_hooks.UploadHookFailure]:
+        """Run the configured 'pre_store' upload hooks on 'candidate'
+
+        See 'upload_hooks.run_pre_store_hooks', whose exceptions this
+        raises.
+        """
+        return await upload_hooks.run_pre_store_hooks(
+            candidate,
+            self._config.upload_hooks,
+            installation_config=self._config,
+        )
+
+    async def run_post_store_upload_hooks(
+        self,
+        candidate: upload_hooks.UploadCandidate,
+    ) -> list[upload_hooks.UploadHookFailure]:
+        """Run the configured 'post_store' upload hooks on 'candidate'"""
+        return await upload_hooks.run_post_store_hooks(
+            candidate,
+            self._config.upload_hooks,
+            installation_config=self._config,
+        )
 
     @property
     def sandbox_workdirs_path(self) -> pathlib.Path | None:
@@ -842,6 +887,13 @@ async def lifespan(
     audit_log = loggers.ProcessLifetimeAuditLog()
     _log_config_warnings(the_installation, config_warnings)
     audit_log.server_starting()
+
+    # Staged uploads left behind by a crash:  old enough that no upload
+    # can still be in flight, so other workers' uploads are safe.
+    await anyio.to_thread.run_sync(
+        util.sweep_upload_staging_dirs,
+        the_installation.upload_staging_dirs,
+    )
 
     # Extract room configs FBO mcp_server.setup_mcp_for_rooms
     available_rooms = the_installation._config.room_configs

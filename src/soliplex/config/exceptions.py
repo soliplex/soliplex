@@ -54,6 +54,15 @@ class ReservedDunderRoomID(ValueError):
         super().__init__(f"Reserved 'dunder' room ID: {room_id!r}")
 
 
+class HiddenRoomID(ValueError):
+    def __init__(self, room_id):
+        self.room_id = room_id
+        super().__init__(
+            f"Room ID may not start with '.': {room_id!r} "
+            "(reserved for upload staging)"
+        )
+
+
 class RemovedUploadPathConfig(ValueError):
     def __init__(self):
         super().__init__(
