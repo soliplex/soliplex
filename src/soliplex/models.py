@@ -809,7 +809,7 @@ class AGUI_RunFeedbackHistoryEntry(pydantic.BaseModel):
 class AGUI_RunFeedback(pydantic.BaseModel):
     """Feedback for a run"""
 
-    feedback: str = KW_ONLY
+    feedback: str | None = KW_ONLY_NONE
     reason: str | None = KW_ONLY_NONE
 
 
