@@ -1501,7 +1501,18 @@ Overall 'pre_store' timeout: 300.0s
 ```
 
 A `pre_store` hook with `on_error: allow` gets a `NOTE:` (uploads are stored
-when it fails). These are reported as errors:
+when it fails). These get a `WARNING:`, which does not change the exit
+status:
+
+- once any `pre_store` hook is configured, a kind of upload (room or
+  thread) which none applies to, and so is stored unchecked;
+- once any `pre_store` hook is configured, that files attached to AG-UI
+  chat messages bypass the hooks;
+- an `upload_staging_path` inside a room or thread directory, where staged
+  files are listed, served, and mounted into the sandbox before they are
+  checked.
+
+These are reported as errors:
 
 - a `pre_store` hook whose own `timeout` exceeds the overall one, which can
   therefore never apply;

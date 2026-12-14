@@ -158,3 +158,106 @@ def test__upload_staging_cross_device_default_staging(tmp_path):
         audit_uploads._upload_staging_cross_device(the_installation)
 
     assert nearest.call_args_list == [mock.call(rooms), mock.call(exp_staging)]
+
+
+@pytest.mark.parametrize(
+    "w_hooks, w_paths, exp_kinds",
+    [
+        (None, {"rooms_upload_path": "r", "threads_upload_path": "t"}, []),
+        # Only 'post_store' hooks:  nothing is checked before storing
+        (
+            [_hook("post", stage="post_store")],
+            {"rooms_upload_path": "r", "threads_upload_path": "t"},
+            [],
+        ),
+        (
+            [_hook("both")],
+            {"rooms_upload_path": "r", "threads_upload_path": "t"},
+            [],
+        ),
+        (
+            [_hook("rooms", applies_to=["room"])],
+            {"rooms_upload_path": "r", "threads_upload_path": "t"},
+            ["thread"],
+        ),
+        (
+            [_hook("threads", applies_to=["thread"])],
+            {"rooms_upload_path": "r", "threads_upload_path": "t"},
+            ["room"],
+        ),
+        # No thread uploads configured:  nothing unchecked
+        (
+            [_hook("rooms", applies_to=["room"])],
+            {"rooms_upload_path": "r"},
+            [],
+        ),
+    ],
+)
+def test__unchecked_upload_kinds(w_hooks, w_paths, exp_kinds):
+    hooks_config = (
+        None
+        if w_hooks is None
+        else config_upload_hooks.UploadHooksConfig(hooks=w_hooks)
+    )
+    paths = {key: pathlib.Path(value) for key, value in w_paths.items()}
+    the_installation = _the_installation(hooks_config, **paths)
+
+    found = audit_uploads._unchecked_upload_kinds(the_installation)
+
+    assert found == exp_kinds
+
+
+@pytest.mark.parametrize(
+    "w_staging, exp_upload_dirs",
+    [
+        (None, []),  # the default:  hidden, directly below each root
+        ("elsewhere/staging", []),
+        ("uploads/rooms", []),  # a root itself is no room's directory
+        ("uploads/rooms/.staging", []),
+        ("uploads/rooms/.staging/deeper", []),
+        ("uploads/rooms/chat", ["uploads/rooms/chat"]),
+        ("uploads/rooms/chat/deeper", ["uploads/rooms/chat"]),
+        ("uploads/threads/thread-1", ["uploads/threads/thread-1"]),
+    ],
+)
+def test__staging_inside_upload_dirs(tmp_path, w_staging, exp_upload_dirs):
+    the_installation = _the_installation(
+        rooms_upload_path=tmp_path / "uploads" / "rooms",
+        threads_upload_path=tmp_path / "uploads" / "threads",
+        upload_staging_path=(
+            None if w_staging is None else tmp_path / w_staging
+        ),
+    )
+
+    found = audit_uploads._staging_inside_upload_dirs(the_installation)
+
+    assert [warning["upload_dir"] for warning in found] == [
+        str(tmp_path / upload_dir) for upload_dir in exp_upload_dirs
+    ]
+
+
+def test__staging_inside_upload_dirs_w_shared_root(tmp_path):
+    # Rooms and threads in one directory:  reported once.
+    root = tmp_path / "uploads"
+    the_installation = _the_installation(
+        rooms_upload_path=root,
+        threads_upload_path=root,
+        upload_staging_path=root / "chat",
+    )
+
+    found = audit_uploads._staging_inside_upload_dirs(the_installation)
+
+    assert found == [
+        {
+            "staging_path": str(root / "chat"),
+            "upload_dir": str(root / "chat"),
+        }
+    ]
+
+
+def test__staging_inside_upload_dirs_wo_upload_dirs(tmp_path):
+    the_installation = _the_installation(
+        upload_staging_path=tmp_path / "staging",
+    )
+
+    assert audit_uploads._staging_inside_upload_dirs(the_installation) == []

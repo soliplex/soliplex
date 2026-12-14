@@ -42,6 +42,95 @@ def _upload_hook_notes(
     ]
 
 
+def _pre_store_hooks_configured(
+    the_installation: installation.Installation,
+) -> bool:
+    hooks_config = the_installation._config.upload_hooks
+    return hooks_config is not None and any(
+        hook_config.stage == config_upload_hooks.UploadHookStage.PRE_STORE
+        for hook_config in hooks_config.hooks
+    )
+
+
+def _unchecked_upload_kinds(
+    the_installation: installation.Installation,
+) -> list[str]:
+    """Report each kind of upload no 'pre_store' hook checks
+
+    Only once some hook is configured:  without any, no upload is
+    checked, and that is the default.  A kind whose upload directory is
+    not configured takes no uploads, so is not reported.
+    """
+    if not _pre_store_hooks_configured(the_installation):
+        return []
+
+    hooks_config = the_installation._config.upload_hooks
+    upload_paths = {
+        config_upload_hooks.UploadKind.ROOM: (
+            the_installation.rooms_upload_path
+        ),
+        config_upload_hooks.UploadKind.THREAD: (
+            the_installation.threads_upload_path
+        ),
+    }
+
+    return [
+        str(kind)
+        for kind, upload_path in upload_paths.items()
+        if upload_path is not None
+        and not hooks_config.hooks_for(
+            config_upload_hooks.UploadHookStage.PRE_STORE,
+            kind,
+        )
+    ]
+
+
+def _staging_inside_upload_dirs(
+    the_installation: installation.Installation,
+) -> list[dict]:
+    """Report a configured staging directory inside a room / thread dir
+
+    Staged files there are listed, served, and mounted into the sandbox
+    before any hook has checked them.  A hidden directory directly below
+    an upload directory (as the default is) is none of those.
+    """
+    staging_path = the_installation.upload_staging_path
+
+    if staging_path is None:
+        return []
+
+    staging_dir = pathlib.Path(os.path.abspath(staging_path))
+    warnings = []
+
+    for uploads_root in dict.fromkeys(
+        (
+            the_installation.rooms_upload_path,
+            the_installation.threads_upload_path,
+        )
+    ):
+        if uploads_root is None:
+            continue
+
+        root = pathlib.Path(os.path.abspath(uploads_root))
+
+        if not staging_dir.is_relative_to(root) or staging_dir == root:
+            continue
+
+        first = staging_dir.relative_to(root).parts[0]
+
+        if util.is_hidden_upload_name(first):
+            continue
+
+        warnings.append(
+            {
+                "staging_path": str(staging_dir),
+                "upload_dir": str(root / first),
+            }
+        )
+
+    return warnings
+
+
 def _invalid_upload_hook_timeouts(
     the_installation: installation.Installation,
 ) -> dict:
@@ -142,6 +231,29 @@ def _audit_uploads_section(
         tc_print(
             f"NOTE: upload hook '{note['hook']}' has 'on_error: allow':  "
             "uploads are stored if it fails"
+        )
+
+    for kind in _unchecked_upload_kinds(the_installation):
+        tc_print()
+        tc_print(
+            f"WARNING: no 'pre_store' upload hook applies to {kind} "
+            "uploads:  they are stored unchecked"
+        )
+
+    if _pre_store_hooks_configured(the_installation):
+        tc_print()
+        tc_print(
+            "WARNING: files attached to AG-UI chat messages are sent to "
+            "the model and saved with the run, unchecked by upload hooks"
+        )
+
+    for warning in _staging_inside_upload_dirs(the_installation):
+        tc_print()
+        tc_print(
+            f"WARNING: upload staging '{warning['staging_path']}' is "
+            f"inside the upload directory '{warning['upload_dir']}':  "
+            "files there are listed, served, and mounted into the "
+            "sandbox before the hooks check them"
         )
 
     timeout_errors = _invalid_upload_hook_timeouts(the_installation)

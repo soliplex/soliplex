@@ -532,6 +532,8 @@ a `status_code` from `400` to `499` (`422` by default).
 
 Hooks check files as they are uploaded through the API. They do not check:
 
+- files attached to AG-UI chat messages (inline data or URLs), which are
+  sent to the model and saved with the run;
 - files an operator copies or links into an upload directory directly;
 - files uploaded before the hooks were configured;
 - stored files which a later scanner update would flag.
