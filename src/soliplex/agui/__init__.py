@@ -808,4 +808,7 @@ async def get_the_threads(request: fastapi.Request) -> ThreadStorage:
             yield persistence.ThreadStorage(session)
 
 
-depend_the_threads = fastapi.Depends(get_the_threads)
+depend_the_threads = fastapi.Depends(
+    get_the_threads,
+    scope="function",  # commit before return
+)
