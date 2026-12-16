@@ -63,47 +63,6 @@ def _admin_users_callback(
     ctx.obj = {"verbose": effective}
 
 
-_ADMIN_DISCRIMINATORS_SUMMARY = (
-    "EMAIL, '--preferred-username', or '--json-path'"
-)
-
-
-def _check_admin_discriminator(
-    email: str | None,
-    preferred_username: str | None,
-    json_path: str | None,
-) -> None:
-    """Require exactly one of EMAIL / --preferred-username / --json-path."""
-    cli_util._check_exactly_one_discriminator(
-        [
-            ("EMAIL", email is not None),
-            ("--preferred-username", preferred_username is not None),
-            ("--json-path", json_path is not None),
-        ],
-        _ADMIN_DISCRIMINATORS_SUMMARY,
-    )
-
-
-def _describe_admin(json_path) -> str:
-    """Human-friendly descriptor for an admin entry's JSONPath."""
-    parsed = authz.parse_token_field_json_path(json_path)
-    if parsed is not None:
-        field, value = parsed
-        return f"{field}={value}"
-    return f"json_path={json_path}"
-
-
-def _admin_display(json_path) -> str:
-    """Value to show for an admin entry in the JSON dump.
-
-    Email-keyed admins show their email; others show the raw query.
-    """
-    parsed = authz.parse_token_field_json_path(json_path)
-    if parsed is not None and parsed[0] == "email":
-        return parsed[1]
-    return json_path
-
-
 def _admin_user_as_jsonable(json_path: str) -> dict:
     """JSON-serializable view of an admin row, tolerant of invalid paths.
 
@@ -213,45 +172,6 @@ def _admin_users_from_jsonable(data, the_console) -> list[str]:
     return json_paths
 
 
-def _check_admin_user_args(
-    installation_path: pathlib.Path,
-    admin_user_email: str | None,
-    preferred_username: str | None,
-    json_path: str | None,
-    command: str,
-    allow_invalid_json_path: bool = False,
-) -> tuple:
-    """Run the validation prolog shared by 'admin-users' add/delete.
-
-    Loads the installation, validates the discriminator selection, and
-    resolves and validates the JSONPath. Reaching the database -- and
-    rejecting a RAM-based one -- is 'cli_util.open_db''s job.
-
-    Pass 'allow_invalid_json_path=True' to skip the JSONPath compile
-    check -- intended for 'admin-users delete --allow-invalid-json-path',
-    so a stored entry whose 'json_path' no longer compiles can still
-    be matched and removed.
-
-    Returns '(the_installation, json_path)' -- the values both commands
-    need to perform their database update.
-
-    Raises 'typer.Exit(1)' on any validation failure.
-    """
-    the_installation = cli_util.get_installation(installation_path)
-
-    _check_admin_discriminator(admin_user_email, preferred_username, json_path)
-
-    resolved = cli_util._resolve_json_path(
-        the_installation,
-        json_path,
-        preferred_username,
-        admin_user_email,
-        allow_invalid=allow_invalid_json_path,
-    )
-
-    return the_installation, resolved
-
-
 def _dump(ctx, json_paths):
     if ctx.obj and ctx.obj.get("verbose"):
         _human_dump_admin_users(json_paths)
@@ -268,11 +188,14 @@ def _human_dump_admin_users(json_paths):  # pragma NO COVER UI ONLY
 
     the_console.print(f"Admin users ({len(json_paths)}):")
     for index, json_path in enumerate(json_paths, 1):
-        the_console.print(f"  {index}. {_describe_admin(json_path)}")
+        described = cli_util._describe_discriminator(json_path)
+        the_console.print(f"  {index}. {described}")
 
 
 def _dump_admin_users(json_paths):  # pragma NO COVER UI ONLY
-    admin_users = [_admin_display(json_path) for json_path in json_paths]
+    admin_users = [
+        cli_util._discriminator_display(json_path) for json_path in json_paths
+    ]
     print(json.dumps({"admin_users": admin_users}))
 
 
@@ -440,20 +363,21 @@ def add_admin_user(
     command reports that and exits non-zero without inserting a
     duplicate row.
     """
-    the_installation, resolved = _check_admin_user_args(
+    the_installation, resolved = cli_util._check_discriminator_args(
         installation_path,
         admin_user_email,
         preferred_username,
         json_path,
-        "admin-users add",
     )
+    cli_util._refuse_null_match(resolved)
 
     try:
         discriminators = asyncio.run(
             _add_discriminator(the_installation, "admin-users add", resolved)
         )
     except authz.AdminUserExists:
-        the_console.rule(f"{_describe_admin(resolved)} is already an admin")
+        described = cli_util._describe_discriminator(resolved)
+        the_console.rule(f"{described} is already an admin")
         the_console.print("Nothing to do.")
         raise typer.Exit(1) from None
 
@@ -508,12 +432,11 @@ def delete_admin_user(
     stored 'json_path'. If no admin entry matches the resolved
     JSONPath, the command reports that and exits non-zero.
     """
-    the_installation, resolved = _check_admin_user_args(
+    the_installation, resolved = cli_util._check_discriminator_args(
         installation_path,
         admin_user_email,
         preferred_username,
         json_path,
-        "admin-users delete",
         allow_invalid_json_path=allow_invalid_json_path,
     )
 
@@ -524,7 +447,8 @@ def delete_admin_user(
             )
         )
     except authz.NoSuchAdminUser:
-        the_console.rule(f"{_describe_admin(resolved)} is not an admin")
+        described = cli_util._describe_discriminator(resolved)
+        the_console.rule(f"{described} is not an admin")
         the_console.print("Nothing to do.")
         raise typer.Exit(1) from None
 

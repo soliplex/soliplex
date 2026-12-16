@@ -1221,6 +1221,29 @@ def test_add_acl_entry_requires_existing_policy(
     assert _read_policy(scratch_installation, "chat") is None
 
 
+def test_add_acl_entry_refuses_json_path_matching_null(
+    scratch_installation,
+    cli_runner,
+):
+    _seed_policy(scratch_installation, "chat", DENY, [])
+
+    result = _invoke(
+        cli_runner,
+        scratch_installation,
+        "add-acl-entry",
+        "chat",
+        "--allow",
+        "--permission",
+        "read",
+        "--json-path",
+        "$",
+    )
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "JSONPath matches null" in result.output
+
+
 def test_add_acl_entry_replaces_matching_discriminators(
     scratch_installation,
     cli_runner,

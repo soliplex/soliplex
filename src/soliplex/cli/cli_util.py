@@ -5,6 +5,7 @@ import getpass
 import logging
 import os
 import pathlib
+import typing
 from logging import config as logging_config
 
 import sqlalchemy as sa
@@ -306,6 +307,15 @@ async def _admin_user_policy(the_installation, command: str, **open_kwargs):
 
 
 @contextlib.asynccontextmanager
+async def _skill_author_policy(the_installation, command: str, **open_kwargs):
+    """Yield an async 'SkillAuthorPolicy' (see '_authz_session')."""
+    async with _authz_session(
+        the_installation, command, **open_kwargs
+    ) as session:
+        yield authz_persistence.SkillAuthorPolicy(session, _audit_claims())
+
+
+@contextlib.asynccontextmanager
 async def _room_authz_policy(the_installation, command: str, **open_kwargs):
     """Yield an async 'RoomAuthorizationPolicy' (see '_authz_session')."""
     async with _authz_session(
@@ -380,8 +390,105 @@ def _resolve_json_path(
     try:
         authz.validate_json_path(json_path)
     except authz.InvalidJSONPath as exc:
-        the_console.rule("Invalid JSONPath")
-        the_console.print(str(exc))
-        raise typer.Exit(1) from exc
+        _refuse_json_path(exc)
 
+    return json_path
+
+
+def _refuse_null_match(json_path: str | None) -> None:
+    """Refuse a JSONPath matching a token without the claims it names.
+
+    Only commands adding an entry call this: a stored entry matching null
+    can still be deleted.
+
+    Raises 'typer.Exit(1)' when 'json_path' matches null.
+    """
+    if (
+        json_path is not None
+        and authz.null_claims_match(json_path) is not None
+    ):
+        _refuse_json_path(authz.JSONPathMatchesNull(json_path))
+
+
+def _refuse_json_path(exc: ValueError) -> typing.NoReturn:
+    the_console.rule("Invalid JSONPath")
+    the_console.print(str(exc))
+    raise typer.Exit(1) from exc
+
+
+_USER_DISCRIMINATORS_SUMMARY = (
+    "EMAIL, '--preferred-username', or '--json-path'"
+)
+
+
+def _check_user_discriminator(
+    email: str | None,
+    preferred_username: str | None,
+    json_path: str | None,
+) -> None:
+    """Require exactly one of EMAIL / --preferred-username / --json-path."""
+    _check_exactly_one_discriminator(
+        [
+            ("EMAIL", email is not None),
+            ("--preferred-username", preferred_username is not None),
+            ("--json-path", json_path is not None),
+        ],
+        _USER_DISCRIMINATORS_SUMMARY,
+    )
+
+
+def _check_discriminator_args(
+    installation_path: pathlib.Path,
+    email: str | None,
+    preferred_username: str | None,
+    json_path: str | None,
+    allow_invalid_json_path: bool = False,
+) -> tuple:
+    """Run the validation prolog shared by the add / delete commands.
+
+    Loads the installation, validates the discriminator selection, and
+    resolves and validates the JSONPath. Reaching the database -- and
+    rejecting a RAM-based one -- is 'open_db''s job.
+
+    Pass 'allow_invalid_json_path=True' to skip the JSONPath compile
+    check -- intended for 'delete --allow-invalid-json-path', so a
+    stored entry whose 'json_path' no longer compiles can still be
+    matched and removed.
+
+    Returns '(the_installation, json_path)'.
+
+    Raises 'typer.Exit(1)' on any validation failure.
+    """
+    the_installation = get_installation(installation_path)
+
+    _check_user_discriminator(email, preferred_username, json_path)
+
+    resolved = _resolve_json_path(
+        the_installation,
+        json_path,
+        preferred_username,
+        email,
+        allow_invalid=allow_invalid_json_path,
+    )
+
+    return the_installation, resolved
+
+
+def _describe_discriminator(json_path) -> str:
+    """Human-friendly descriptor for a stored entry's JSONPath."""
+    parsed = authz.parse_token_field_json_path(json_path)
+    if parsed is not None:
+        field, value = parsed
+        return f"{field}={value}"
+    return f"json_path={json_path}"
+
+
+def _discriminator_display(json_path) -> str:
+    """Value to show for a stored entry in a JSON dump.
+
+    Email-keyed entries show their email; others show the raw query.
+    """
+    parsed = authz.parse_token_field_json_path(json_path)
+    if parsed is not None and parsed[0] == "email":
+        return parsed[1]
     return json_path

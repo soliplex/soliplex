@@ -901,6 +901,7 @@ def add_acl_entry(
             "room-authz add-acl-entry",
         )
     )
+    cli_util._refuse_null_match(json_path)
 
     entry = models.ACLEntry(
         allow_deny=allow_deny,

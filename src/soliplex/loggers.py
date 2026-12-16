@@ -116,6 +116,7 @@ AUTHZ_GET_USER_AUTHZ = "get user authz"
 AUTHZ_GET_JSONPATH_FUNCTIONS = "get jsonpath functions"
 AUTHZ_ROOM_ALLOW_WRITE_REQUIRED = "room allow write required"
 AUTHZ_STALE_ADMIN_ENTRY = "stale admin entry json_path skipped"
+AUTHZ_STALE_SKILL_AUTHOR_ENTRY = "stale skill author entry json_path skipped"
 AUTHZ_STALE_ACL_ENTRY = "stale ACL entry json_path"
 
 INST_GET_INSTALLATION_INFO = "get installation info"
@@ -182,6 +183,12 @@ AUDIT_ADMIN_USERS_LISTED = "admin users listed"
 AUDIT_ADMIN_USER_ADDED = "admin user added"
 AUDIT_ADMIN_USER_REMOVED = "admin user removed"
 AUDIT_ADMIN_USERS_CLEARED = "admin users cleared"
+
+# skill-authors audit events
+AUDIT_SKILL_AUTHOR_ACCESS = "skill author access"
+AUDIT_SKILL_AUTHORS_LISTED = "skill authors listed"
+AUDIT_SKILL_AUTHOR_ADDED = "skill author added"
+AUDIT_SKILL_AUTHOR_REMOVED = "skill author removed"
 
 # admin-gate context: the 'AUDIT_ADMIN_ACCESS' record carries 'resource' /
 # 'action' fields naming the privileged operation the check gated, so a
@@ -395,6 +402,7 @@ class AuditLogScopes(enum.StrEnum):
     PROCESS_LIFETIME = "process-lifetime"
     ROOM_AUTHZ = "room-authz"
     ADMIN_USERS = "admin-users"
+    SKILL_AUTHORS = "skill-authors"
     INSTALLATION_CONFIG = "installation-config"
     RAG_ACCESS = "rag-access"
     SANDBOX_EXEC = "sandbox-exec"
@@ -564,6 +572,58 @@ class AdminUsersAuditLog(AuditLogWrapper):
 
     def admin_users_cleared(self):
         self._succeeded(AUDIT_ADMIN_USERS_CLEARED)
+
+
+class SkillAuthorsAuditLog(AuditLogWrapper):
+    """Record skill authors audit events
+
+    Each method corresponds to an event type, with variants for outcomes.
+    """
+
+    def __init__(self, claims: dict[str, typing.Any], **extra):
+        extra_with_claims = {"claims": claims} | extra
+        super().__init__(
+            scope=AuditLogScopes.SKILL_AUTHORS, **extra_with_claims
+        )
+
+    # privilege gate ('resource' / 'action' name the operation it gates)
+    def skill_author_access_allowed(self, *, resource: str, action: str):
+        self._succeeded(
+            AUDIT_SKILL_AUTHOR_ACCESS, resource=resource, action=action
+        )
+
+    def skill_author_access_denied(self, *, resource: str, action: str):
+        self._denied(
+            AUDIT_SKILL_AUTHOR_ACCESS, resource=resource, action=action
+        )
+
+    # security-object read
+    def skill_authors_listed(self):
+        self._succeeded(AUDIT_SKILL_AUTHORS_LISTED)
+
+    # privilege grant
+    def skill_author_added(self, discriminator: str):
+        self._succeeded(AUDIT_SKILL_AUTHOR_ADDED, discriminator=discriminator)
+
+    def skill_author_add_failed(self, discriminator: str, reason: str):
+        self._failed(
+            AUDIT_SKILL_AUTHOR_ADDED,
+            discriminator=discriminator,
+            reason=reason,
+        )
+
+    # privilege revoke
+    def skill_author_removed(self, discriminator: str):
+        self._succeeded(
+            AUDIT_SKILL_AUTHOR_REMOVED, discriminator=discriminator
+        )
+
+    def skill_author_remove_failed(self, discriminator: str, reason: str):
+        self._failed(
+            AUDIT_SKILL_AUTHOR_REMOVED,
+            discriminator=discriminator,
+            reason=reason,
+        )
 
 
 class InstallationConfigAuditLog(AuditLogWrapper):

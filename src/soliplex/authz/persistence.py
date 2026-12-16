@@ -1,6 +1,7 @@
 """SQLAlchemy persistence for the 'authz' policy interfaces.
 
-Implements 'authz.AdminUserPolicy' and 'authz.RoomAuthorizationPolicy'.
+Implements 'authz.AdminUserPolicy', 'authz.SkillAuthorPolicy' and
+'authz.RoomAuthorizationPolicy'.
 """
 
 from __future__ import annotations
@@ -94,23 +95,26 @@ def _compare_discriminator(
     )
 
 
-async def _find_admin_user_by_json_path(
+async def _find_by_json_path[
+    T: (authz_schema.AdminUser, authz_schema.SkillAuthor)
+](
+    model: type[T],
     json_path: str,
     session,
-) -> authz_schema.AdminUser | None:
-    query = sqla_sql.select(authz_schema.AdminUser).where(
-        authz_schema.AdminUser.json_path == json_path
-    )
-    user = (await session.scalars(query)).first()
-
-    return user
+) -> T | None:
+    query = sqla_sql.select(model).where(model.json_path == json_path)
+    return (await session.scalars(query)).first()
 
 
-async def _user_is_admin(user_token, session) -> bool:
-    """Does any admin entry's JSONPath query match 'user_token'?"""
-    query = sqla_sql.select(authz_schema.AdminUser)
-    for admin_user in await session.scalars(query):
-        if admin_user.check_token(user_token):
+async def _any_matches(
+    model: type[authz_schema.AdminUser | authz_schema.SkillAuthor],
+    user_token,
+    session,
+) -> bool:
+    """Does any 'model' row's JSONPath query match 'user_token'?"""
+    query = sqla_sql.select(model)
+    for entry in await session.scalars(query):
+        if entry.check_token(user_token):
             return True
     return False
 
@@ -178,7 +182,9 @@ class AdminUserPolicy(_SessionPolicy, authz.AdminUserPolicy):
         roles attached to the user.
         """
         async with self.session as session:
-            user = await _find_admin_user_by_json_path(json_path, session)
+            user = await _find_by_json_path(
+                authz_schema.AdminUser, json_path, session
+            )
 
             if user is not None:
                 exc = authz.AdminUserExists(json_path=json_path)
@@ -197,7 +203,9 @@ class AdminUserPolicy(_SessionPolicy, authz.AdminUserPolicy):
         roles attached to the user.
         """
         async with self.session as session:
-            user = await _find_admin_user_by_json_path(json_path, session)
+            user = await _find_by_json_path(
+                authz_schema.AdminUser, json_path, session
+            )
 
             if user is None:
                 exc = authz.NoSuchAdminUser(json_path=json_path)
@@ -226,7 +234,9 @@ class AdminUserPolicy(_SessionPolicy, authz.AdminUserPolicy):
         This test does not create an audit record.
         """
         async with self.session as session:
-            return await _user_is_admin(user_token, session)
+            return await _any_matches(
+                authz_schema.AdminUser, user_token, session
+            )
 
     async def check_admin_access(
         self,
@@ -248,6 +258,88 @@ class AdminUserPolicy(_SessionPolicy, authz.AdminUserPolicy):
         else:
             self._audit.admin_access_denied(resource=resource, action=action)
         return is_admin
+
+
+class SkillAuthorPolicy(_SessionPolicy, authz.SkillAuthorPolicy):
+    def __init__(
+        self,
+        session: sqla_asyncio.AsyncSession,
+        claims: dict[str, typing.Any],
+    ):
+        super().__init__(session)
+        self._audit = loggers.SkillAuthorsAuditLog(claims=claims)
+
+    async def list_skill_author_discriminators(self) -> list[str]:
+        """List JSONPath discriminators which identify skill authors."""
+        query = sqla_sql.select(authz_schema.SkillAuthor).order_by(
+            authz_schema.SkillAuthor.id_
+        )
+        async with self.session as session:
+            discriminators = [
+                author.json_path for author in await session.scalars(query)
+            ]
+        self._audit.skill_authors_listed()
+        return discriminators
+
+    async def add_skill_author_discriminator(self, json_path: str):
+        """Add a user discriminator to the skill authors table."""
+        async with self.session as session:
+            author = await _find_by_json_path(
+                authz_schema.SkillAuthor, json_path, session
+            )
+
+            if author is not None:
+                exc = authz.SkillAuthorExists(json_path=json_path)
+                self._audit.skill_author_add_failed(json_path, reason=str(exc))
+                raise exc
+
+            session.add(authz_schema.SkillAuthor(json_path=json_path))
+        self._audit.skill_author_added(json_path)
+
+    async def remove_skill_author_discriminator(self, json_path: str):
+        """Remove a user discriminator from the skill authors table."""
+        async with self.session as session:
+            author = await _find_by_json_path(
+                authz_schema.SkillAuthor, json_path, session
+            )
+
+            if author is None:
+                exc = authz.NoSuchSkillAuthor(json_path=json_path)
+                self._audit.skill_author_remove_failed(
+                    json_path, reason=str(exc)
+                )
+                raise exc
+
+            await session.delete(author)
+        self._audit.skill_author_removed(json_path)
+
+    async def is_skill_author(self, user_token: authz.UserToken) -> bool:
+        """Is the user a skill author or an admin?  No audit record."""
+        async with self.session as session:
+            return await _any_matches(
+                authz_schema.SkillAuthor, user_token, session
+            ) or await _any_matches(
+                authz_schema.AdminUser, user_token, session
+            )
+
+    async def check_skill_author_access(
+        self,
+        user_token: authz.UserToken,
+        *,
+        resource: str,
+        action: str,
+    ) -> bool:
+        """Return 'is_skill_author', recording an audit record."""
+        is_author = await self.is_skill_author(user_token)
+        if is_author:
+            self._audit.skill_author_access_allowed(
+                resource=resource, action=action
+            )
+        else:
+            self._audit.skill_author_access_denied(
+                resource=resource, action=action
+            )
+        return is_author
 
 
 class RoomAuthorizationPolicy(_SessionPolicy, authz.RoomAuthorizationPolicy):
