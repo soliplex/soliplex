@@ -568,6 +568,7 @@ middleware_stack:
 
 The optional `middleware_stack` section declares the ASGI middleware wrapping
 the application (outermost first). Omit it to use the built-in default stack
-(session + CORS).
+(session + CORS). A custom stack replaces the default outright: its CORS
+entry must list `expose_headers` itself for cross-origin range reads.
 
 See the [Soliplex middleware configuration](middleware.md) page.

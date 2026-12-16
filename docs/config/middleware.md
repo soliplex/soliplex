@@ -61,6 +61,11 @@ middleware_stack:
       allow_credentials: true
       allow_methods: ["*"]
       allow_headers: ["*"]
+      expose_headers:
+        - "Content-Range"
+        - "Accept-Ranges"
+        - "Content-Disposition"
+        - "ETag"
 ```
 
 ## Default stack
@@ -76,6 +81,23 @@ above:
 
 - `soliplex.main.app_with_cors` — adds FastAPI's `CORSMiddleware` with a
   permissive configuration drawn from its `extra_params`.
+
+  The default `expose_headers` let scripts on other origins read
+  `Content-Range`, which a range reader needs to place each partial (206)
+  response in the file; `Accept-Ranges`, which tells a client that a
+  route serves ranges; `ETag`, which a client can send back in
+  `If-Range` so a resumed read starts over if the file has changed; and
+  `Content-Disposition`, which carries a download's filename. Only the
+  routes serving room uploads, thread uploads and the room background
+  image answer a `Range` request with 206; the others, such as RAG
+  document PDFs and workspace files, answer 200 with the whole file.
+  The names are listed one by one: on a credentialed request, browsers
+  read `*` in `expose_headers` as a header name, not a wildcard.
+  A custom `middleware_stack` replaces the default outright, so its CORS
+  entry must list `expose_headers` itself. Without `Content-Range`
+  exposed, pdfrx on the web with `preferRangeAccess` enabled cannot
+  place a 206 response: it asks for the size with a `HEAD` request,
+  which Soliplex's GET routes refuse with 405, and the load fails.
 
 These two factories double as worked examples of the with- and
 without-`installation_config` factory shapes.
