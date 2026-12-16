@@ -71,6 +71,16 @@ jobs:
           uv run py.test -s -n auto 2>&1 \
             | tee unit-tests.log
 
+      # Authors install 'soliplex-skillkit' alone, so a dependency which
+      # only the workspace provides must fail here.
+      - name: Check the example skill with soliplex-skillkit alone
+        if: runner.os != 'Windows'
+        run: |
+          uv build --package soliplex-skillkit --wheel --out-dir skillkit-dist
+          uv venv skillkit-venv
+          uv pip install --python skillkit-venv skillkit-dist/*.whl
+          skillkit-venv/bin/skillkit check skillkit/examples/aviation-weather
+
       # 'bwrap' needs to be installed, and needs the unprivileged user
       # namespaces that Ubuntu 24.04's AppArmor policy blocks by default.
       # Otherwise the sandbox probe fails and 'test_sandbox_workdirs.py'

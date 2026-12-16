@@ -151,6 +151,7 @@ exclude = [
 ]
 force-exclude = true
 target-version = "py313"
+src = [".", "src", "skillkit/src"]
 
 [tool.ruff.lint]
 select = [
@@ -174,6 +175,10 @@ select = [
 ignore = [
     "PT019",  # incorrecly flags '@mock.patch' args as fixtures
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# Skill scripts run in Monty, which cannot subclass built-in exceptions.
+"skillkit/examples/**" = ["TRY003"]
 
 [tool.ruff.lint.isort]
 force-single-line = true

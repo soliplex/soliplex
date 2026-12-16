@@ -27,6 +27,7 @@ trap cleanup EXIT
 # Every image must serve.  No LLM is needed to start, nor to answer
 # '/api/ok'.
 run soliplex-cli --help >/dev/null
+run skillkit --help >/dev/null
 docker run -d --name "$name" -p "127.0.0.1:${port}:8000" \
     -v "$PWD/example:/example:ro" \
     -e OLLAMA_BASE_URL=http://localhost:11434 \

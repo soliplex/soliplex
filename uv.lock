@@ -3763,12 +3763,14 @@ source = { editable = "skillkit" }
 dependencies = [
     { name = "pydantic" },
     { name = "pydantic-monty" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "pydantic" },
     { name = "pydantic-monty", specifier = ">=1.7,<1.8" },
+    { name = "pyyaml" },
 ]
 
 [[package]]

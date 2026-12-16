@@ -15,4 +15,8 @@ classifiers = [
 dependencies = [
     "pydantic",
     "pydantic-monty >= 1.7, < 1.8",
+    "pyyaml",
 ]
+
+[project.scripts]
+skillkit = "soliplex.skillkit.cli:main"
