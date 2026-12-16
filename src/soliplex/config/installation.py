@@ -687,6 +687,14 @@ class InstallationConfig:
     threads_upload_path: pathlib.Path | None = None
 
     #
+    # Store of published skillkit skill versions:
+    # '<skillkit_path>/<name>/<version>/'.
+    #
+    # Defaults to './skillkit' (set in '__post_init__').
+    #
+    skillkit_path: pathlib.Path = None
+
+    #
     # Sandbox configuration
     #
     sandbox_config: SandboxConfig | None = None
@@ -1155,6 +1163,9 @@ class InstallationConfig:
         if self.filesystem_skills_paths is None:
             self.filesystem_skills_paths = ["./skills"]
 
+        if self.skillkit_path is None:
+            self.skillkit_path = pathlib.Path("./skillkit")
+
         if self._config_path is not None:
             parent_dir = self._config_path.parent
 
@@ -1196,6 +1207,8 @@ class InstallationConfig:
                 if skills_path is not None
             ]
 
+            self.skillkit_path = parent_dir / self.skillkit_path
+
     @property
     def as_yaml(self) -> dict:
         result = {
@@ -1211,6 +1224,7 @@ class InstallationConfig:
             "filesystem_skills_paths": [
                 str(path) for path in self.filesystem_skills_paths
             ],
+            "skillkit_path": str(self.skillkit_path),
             "oidc_paths": [str(path) for path in self.oidc_paths],
             "room_paths": [str(path) for path in self.room_paths],
             "completion_paths": [str(path) for path in self.completion_paths],

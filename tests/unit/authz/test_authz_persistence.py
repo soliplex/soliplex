@@ -2,6 +2,7 @@ import datetime
 from unittest import mock
 
 import pytest
+from sqlalchemy import event as sqla_event
 from sqlalchemy import sql as sqla_sql
 from sqlalchemy.ext import asyncio as sqla_asyncio
 
@@ -538,6 +539,133 @@ async def test_check_skill_author_access(the_async_session, is_author):
         resource="skill", action=loggers.AUDIT_ACTION_CREATE
     )
     not_called.assert_not_called()
+
+
+BOB_JSON_PATH = authz.token_field_json_path("email", "bob@example.com")
+
+
+async def _skill(session, name):
+    query = sqla_sql.select(authz_schema.SkillkitSkill).where(
+        authz_schema.SkillkitSkill.name == name
+    )
+    return (await session.scalars(query)).first()
+
+
+@pytest.mark.asyncio
+async def test_claim_skill_name_new_owned_by_lowest_matching_author(
+    the_async_session,
+):
+    the_async_session.add(authz_schema.SkillAuthor(json_path=BOB_JSON_PATH))
+    the_async_session.add(authz_schema.SkillAuthor(json_path=JSON_PATH))
+    the_async_session.add(authz_schema.SkillAuthor(json_path=ROLE_JSON_PATH))
+    await the_async_session.flush()
+    sap = _skill_author_policy(the_async_session)
+
+    await sap.claim_skill_name(
+        {"email": EMAIL, "role": "admin"}, "demo", has_versions=False
+    )
+
+    skill = await _skill(the_async_session, "demo")
+    owner = await the_async_session.get(
+        authz_schema.SkillAuthor, skill.owner_id
+    )
+    assert owner.json_path == JSON_PATH
+
+
+@pytest.mark.asyncio
+async def test_claim_skill_name_new_by_admin_is_unowned(the_async_session):
+    the_async_session.add(authz_schema.AdminUser(json_path=JSON_PATH))
+    sap = _skill_author_policy(the_async_session)
+
+    await sap.claim_skill_name(USER_TOKEN, "demo", has_versions=False)
+
+    skill = await _skill(the_async_session, "demo")
+    assert skill.owner_id is None
+
+
+@pytest.mark.asyncio
+async def test_claim_skill_name_new_refuses_revoked_author(the_async_session):
+    the_async_session.add(authz_schema.SkillAuthor(json_path=BOB_JSON_PATH))
+    sap = _skill_author_policy(the_async_session)
+
+    with pytest.raises(authz.SkillNameNotYours):
+        await sap.claim_skill_name(USER_TOKEN, "demo", has_versions=False)
+
+    assert await _skill(the_async_session, "demo") is None
+    sap._audit.skill_publish_denied.assert_called_once_with("demo")
+
+
+@pytest.mark.asyncio
+async def test_claim_skill_name_by_owner(the_async_session):
+    author = authz_schema.SkillAuthor(json_path=JSON_PATH)
+    the_async_session.add(author)
+    await the_async_session.flush()
+    the_async_session.add(
+        authz_schema.SkillkitSkill(name="demo", owner_id=author.id_)
+    )
+    sap = _skill_author_policy(the_async_session)
+
+    await sap.claim_skill_name(USER_TOKEN, "demo", has_versions=True)
+
+    sap._audit.skill_publish_denied.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "owned_by_bob, has_row, is_admin, allowed",
+    [
+        (True, True, False, False),
+        (True, True, True, True),
+        (False, True, False, False),
+        (False, True, True, True),
+        (False, False, False, False),
+        (False, False, True, True),
+    ],
+)
+async def test_claim_skill_name_not_owned_by_user(
+    the_async_session, owned_by_bob, has_row, is_admin, allowed
+):
+    the_async_session.add(authz_schema.SkillAuthor(json_path=JSON_PATH))
+    bob = authz_schema.SkillAuthor(json_path=BOB_JSON_PATH)
+    the_async_session.add(bob)
+    if is_admin:
+        the_async_session.add(authz_schema.AdminUser(json_path=JSON_PATH))
+    await the_async_session.flush()
+    if has_row:
+        owner_id = bob.id_ if owned_by_bob else None
+        the_async_session.add(
+            authz_schema.SkillkitSkill(name="demo", owner_id=owner_id)
+        )
+    sap = _skill_author_policy(the_async_session)
+
+    if allowed:
+        await sap.claim_skill_name(USER_TOKEN, "demo", has_versions=True)
+        sap._audit.skill_publish_denied.assert_not_called()
+    else:
+        with pytest.raises(authz.SkillNameNotYours):
+            await sap.claim_skill_name(USER_TOKEN, "demo", has_versions=True)
+        sap._audit.skill_publish_denied.assert_called_once_with("demo")
+
+
+@pytest.mark.asyncio
+async def test_claim_skill_name_loses_race(the_async_session):
+    the_async_session.add(authz_schema.SkillAuthor(json_path=JSON_PATH))
+    await the_async_session.flush()
+
+    def insert_first(session, flush_context, instances):
+        session.execute(
+            sqla_sql.text(
+                "INSERT INTO skillkit_skills (name, created) "
+                "VALUES ('demo', CURRENT_TIMESTAMP)"
+            )
+        )
+
+    sync_session = the_async_session.sync_session
+    sqla_event.listen(sync_session, "before_flush", insert_first)
+    sap = _skill_author_policy(the_async_session)
+
+    with pytest.raises(authz.SkillNameTaken):
+        await sap.claim_skill_name(USER_TOKEN, "demo", has_versions=False)
 
 
 @pytest.mark.parametrize(

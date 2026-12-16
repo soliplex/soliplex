@@ -648,6 +648,13 @@ def test_installation_rooms_upload_path():
     assert the_installation.rooms_upload_path is i_config.rooms_upload_path
 
 
+def test_installation_skillkit_path():
+    i_config = mock.create_autospec(config_installation.InstallationConfig)
+    the_installation = installation.Installation(i_config)
+
+    assert the_installation.skillkit_path is i_config.skillkit_path
+
+
 def test_installation_threads_upload_path():
     i_config = mock.create_autospec(config_installation.InstallationConfig)
     the_installation = installation.Installation(i_config)

@@ -108,6 +108,7 @@ AUTHZ_LOGGER_NAME = "soliplex.authz"
 AUTHZ_FILTERING_ROOMS = "filtering rooms for user"
 AUTHZ_NOT_FILTERING_ROOMS = "no authz policy, not filtering rooms"
 AUTHZ_ADMIN_ACCESS_REQUIRED = "admin access required"
+AUTHZ_SKILL_AUTHOR_REQUIRED = "skill author access required"
 AUTHZ_GET_ROOM_POLICY = "get room policy"
 AUTHZ_POST_ROOM_POLICY = "post room policy"
 AUTHZ_DELETE_ROOM_POLICY = "delete room policy"
@@ -189,6 +190,7 @@ AUDIT_SKILL_AUTHOR_ACCESS = "skill author access"
 AUDIT_SKILL_AUTHORS_LISTED = "skill authors listed"
 AUDIT_SKILL_AUTHOR_ADDED = "skill author added"
 AUDIT_SKILL_AUTHOR_REMOVED = "skill author removed"
+AUDIT_SKILL_PUBLISHED = "skill published"
 
 # admin-gate context: the 'AUDIT_ADMIN_ACCESS' record carries 'resource' /
 # 'action' fields naming the privileged operation the check gated, so a
@@ -204,6 +206,7 @@ AUDIT_RESOURCE_ROOM_POLICY = "room-policy"
 AUDIT_RESOURCE_INSTALLATION_AUTHZ = "installation-authz"
 AUDIT_RESOURCE_JSONPATH_FUNCTIONS = "jsonpath-functions"
 AUDIT_RESOURCE_INSTALLATION = "installation"
+AUDIT_RESOURCE_SKILLKIT_SKILL = "skillkit-skill"
 AUDIT_RESOURCE_INSTALLATION_VERSIONS = "installation-versions"
 AUDIT_RESOURCE_INSTALLATION_PROVIDERS = "installation-providers"
 AUDIT_RESOURCE_INSTALLATION_GIT_METADATA = "installation-git-metadata"
@@ -624,6 +627,18 @@ class SkillAuthorsAuditLog(AuditLogWrapper):
             discriminator=discriminator,
             reason=reason,
         )
+
+    # skill version upload
+    def skill_published(self, name: str, version: str, sha256: str):
+        self._succeeded(
+            AUDIT_SKILL_PUBLISHED,
+            skill_name=name,
+            version=version,
+            sha256=sha256,
+        )
+
+    def skill_publish_denied(self, name: str):
+        self._denied(AUDIT_SKILL_PUBLISHED, skill_name=name)
 
 
 class InstallationConfigAuditLog(AuditLogWrapper):

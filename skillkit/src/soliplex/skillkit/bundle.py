@@ -21,7 +21,7 @@ SCRIPTS_DIRNAME = "scripts"
 
 _NAME_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _NAME_MAX_LENGTH = 64
-_VERSION_PATTERN = re.compile(r"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$")
+VERSION_PATTERN = re.compile(r"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$")
 _SCRIPT_PATTERN = re.compile(r"^_?[a-z][a-z0-9_]*\.py$")
 _NOT_ALLOWED = (
     "not allowed (allowed: SKILL.md, resources/**, scripts/*.py, "
@@ -136,7 +136,7 @@ def _check_name(value: str) -> str:
 
 
 def _check_version(value: str) -> str:
-    if not _VERSION_PATTERN.fullmatch(value):
+    if not VERSION_PATTERN.fullmatch(value):
         raise InvalidVersion
     return value
 

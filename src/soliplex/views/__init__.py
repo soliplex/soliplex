@@ -150,6 +150,24 @@ depend_the_admin_user_policy = fastapi.Depends(
 )
 
 
+async def get_the_skill_author_policy(
+    request: fastapi.Request,
+    the_user_claims: authn_module.UserClaims = depend_the_user_claims,
+):
+    from soliplex.authz import persistence
+
+    engine = request.state.authorization_engine
+    async with sqla_asyncio.AsyncSession(bind=engine) as session:
+        async with session.begin():
+            yield persistence.SkillAuthorPolicy(session, the_user_claims)
+
+
+depend_the_skill_author_policy = fastapi.Depends(
+    get_the_skill_author_policy,
+    scope="function",  # commit before return
+)
+
+
 async def get_the_authn_cookie_admin_user_policy(
     request: fastapi.Request,
     the_user_claims: authn_module.UserClaims = depend_the_authn_cookie_claims,

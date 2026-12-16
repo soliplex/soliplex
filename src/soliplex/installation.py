@@ -344,6 +344,10 @@ class Installation:
         return self._config.rooms_upload_path
 
     @property
+    def skillkit_path(self) -> pathlib.Path:
+        return self._config.skillkit_path
+
+    @property
     def threads_upload_path(self) -> pathlib.Path | None:
         return self._config.threads_upload_path
 

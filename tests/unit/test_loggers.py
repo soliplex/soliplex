@@ -662,6 +662,22 @@ def test_skillauthorsauditlog_ctor():
             {"discriminator": "alice"},
         ),
         (
+            "skill_published",
+            {"name": "demo", "version": "1.0.0", "sha256": "ab"},
+            loggers.AUDIT_SKILL_PUBLISHED,
+            logging.INFO,
+            loggers.AUDIT_OUTCOME_SUCCESS,
+            {"skill_name": "demo", "version": "1.0.0", "sha256": "ab"},
+        ),
+        (
+            "skill_publish_denied",
+            {"name": "demo"},
+            loggers.AUDIT_SKILL_PUBLISHED,
+            logging.ERROR,
+            loggers.AUDIT_OUTCOME_DENIED,
+            {"skill_name": "demo"},
+        ),
+        (
             "skill_author_remove_failed",
             {"discriminator": "alice", "reason": "miss"},
             loggers.AUDIT_SKILL_AUTHOR_REMOVED,

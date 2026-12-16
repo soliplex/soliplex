@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import typing
 
+from sqlalchemy import exc as sqla_exc
 from sqlalchemy import sql as sqla_sql
 from sqlalchemy.ext import asyncio as sqla_asyncio
 
@@ -104,6 +105,19 @@ async def _find_by_json_path[
 ) -> T | None:
     query = sqla_sql.select(model).where(model.json_path == json_path)
     return (await session.scalars(query)).first()
+
+
+async def _first_match(
+    model: type[authz_schema.SkillAuthor],
+    user_token,
+    session,
+) -> authz_schema.SkillAuthor | None:
+    """Return the lowest-id 'model' row matching 'user_token'."""
+    query = sqla_sql.select(model).order_by(model.id_)
+    for entry in await session.scalars(query):
+        if entry.check_token(user_token):
+            return entry
+    return None
 
 
 async def _any_matches(
@@ -340,6 +354,58 @@ class SkillAuthorPolicy(_SessionPolicy, authz.SkillAuthorPolicy):
                 resource=resource, action=action
             )
         return is_author
+
+    async def claim_skill_name(
+        self,
+        user_token: authz.UserToken,
+        name: str,
+        *,
+        has_versions: bool,
+    ) -> None:
+        """Check that the user may publish versions of the skill 'name'."""
+        async with self.session as session:
+            query = (
+                sqla_sql.select(
+                    authz_schema.SkillkitSkill, authz_schema.SkillAuthor
+                )
+                .outerjoin(
+                    authz_schema.SkillAuthor,
+                    authz_schema.SkillkitSkill.owner_id
+                    == authz_schema.SkillAuthor.id_,
+                )
+                .where(authz_schema.SkillkitSkill.name == name)
+            )
+            skill, owner = (await session.execute(query)).first() or (
+                None,
+                None,
+            )
+            is_admin = await _any_matches(
+                authz_schema.AdminUser, user_token, session
+            )
+
+            if skill is None and not has_versions:
+                author = await _first_match(
+                    authz_schema.SkillAuthor, user_token, session
+                )
+                if author is not None or is_admin:
+                    session.add(
+                        authz_schema.SkillkitSkill(
+                            name=name,
+                            owner_id=None if author is None else author.id_,
+                        )
+                    )
+                    try:
+                        await session.flush()
+                    except sqla_exc.IntegrityError:
+                        raise authz.SkillNameTaken(name) from None
+                    return
+            elif is_admin or (
+                owner is not None and owner.check_token(user_token)
+            ):
+                return
+
+        self._audit.skill_publish_denied(name)
+        raise authz.SkillNameNotYours(name)
 
 
 class RoomAuthorizationPolicy(_SessionPolicy, authz.RoomAuthorizationPolicy):

@@ -179,6 +179,22 @@ class SkillAuthorExists(ValueError):
         )
 
 
+class SkillNameNotYours(ValueError):
+    """Raised when a skillkit skill name belongs to another author."""
+
+    def __init__(self, name):
+        self.name = name
+        super().__init__(f"Skill {name!r} belongs to another author")
+
+
+class SkillNameTaken(ValueError):
+    """Raised when another first publish of a skill name won the race."""
+
+    def __init__(self, name):
+        self.name = name
+        super().__init__(f"Skill {name!r} was published concurrently")
+
+
 class NoSuchRoomPolicy(ValueError):
     """Raised when no authorization policy exists for a room."""
 
@@ -513,6 +529,25 @@ class SkillAuthorPolicy(abc.ABC):
         """Return 'is_skill_author', recording an audit record
 
         'resource' / 'action' identify the gated operation.
+        """
+
+    @abc.abstractmethod
+    async def claim_skill_name(
+        self,
+        user_token: UserToken,
+        name: str,
+        *,
+        has_versions: bool,
+    ) -> None:
+        """Check that the user may publish versions of the skill 'name'
+
+        A new name ('has_versions' false and no owner row) is recorded as
+        owned by the lowest-id skill author matching 'user_token', or as
+        unowned when none matches.  An existing name is open to its owner
+        and to admins, an unowned one to admins only.
+
+        Raises 'SkillNameNotYours' when the user may not publish it, and
+        'SkillNameTaken' when a concurrent first publish recorded it.
         """
 
 
