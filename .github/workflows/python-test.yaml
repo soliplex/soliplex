@@ -7,6 +7,7 @@ on:
     paths:
       - 'pyproject.toml'
       - 'src/soliplex/**'
+      - 'skillkit/**'
       - 'tests/**'
       - '.github/workflows/python-test.yaml'
       - 'uv.lock'
@@ -16,6 +17,7 @@ on:
     paths:
       - 'pyproject.toml'
       - 'src/soliplex/**'
+      - 'skillkit/**'
       - 'tests/**'
       - '.github/workflows/python-test.yaml'
       - 'uv.lock'

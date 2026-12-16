@@ -7,6 +7,7 @@ on:
     paths:
       - 'pyproject.toml'
       - 'src/soliplex/**'
+      - 'skillkit/**'
       - 'tests/**'
       - 'scripts/**'
       - '.github/workflows/python-lint.yaml'
@@ -17,6 +18,7 @@ on:
     paths:
       - 'pyproject.toml'
       - 'src/soliplex/**'
+      - 'skillkit/**'
       - 'tests/**'
       - 'scripts/**'
       - '.github/workflows/python-lint.yaml'

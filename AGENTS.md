@@ -107,10 +107,11 @@ tree). The configured hooks (see `.pre-commit-config.yaml`) enforce:
 
 - Unit tests live in `tests/unit/`, mirroring the `src/soliplex/` structure
 - 100% branch coverage is enforced via pytest-cov (`--cov-fail-under=100`)
-- Coverage measures four targets (see `addopts` in `pyproject.toml`):
-  `src/soliplex`, `tests/unit`, `scripts`, and
-  `skills/soliplex-docs/scripts` -- the test suite and the helper scripts
-  are held to the same 100% bar as `src/`
+- Coverage measures six targets (see `addopts` in `pyproject.toml`):
+  `src/soliplex`, `tests/unit`, `scripts`,
+  `skills/soliplex-docs/scripts`, `skillkit/src/soliplex/skillkit` and
+  `skillkit/tests` -- the test suites and the helper scripts are held to
+  the same 100% bar as `src/`
 - Those targets are *paths*, not importable names, and must stay that way.
   `soliplex` is a namespace package (there is no
   `src/soliplex/__init__.py`); coverage cannot enumerate one by walking the
@@ -186,6 +187,9 @@ their filenames -- `ls src/soliplex/` for the full layout):
   state management
 - `main.py` -- FastAPI app factory (`create_app`)
 - `tests/unit/` -- 100% coverage required; mirrors `src/soliplex/`
+- `skillkit/` -- the `soliplex-skillkit` package (uv workspace member,
+  import name `soliplex.skillkit`), released with `soliplex` at the same
+  version; its unit tests are in `skillkit/tests/`
 - `tests/functional/` -- tests requiring an LLM (marked `needs_llm`) are
   skipped by default; other functional tests run
 - `example/` -- sample configs (rooms, completions, oidc, quizzes, skills)
@@ -199,7 +203,7 @@ Key files:
 - `example/installation.yaml` -- full config example
 - `example/minimal.yaml` -- minimal config for development
 - `Dockerfile` -- release images (`soliplex`, `soliplex-postgres`,
-  `soliplex-tui` targets) installing the release wheel; pushed to `ghcr.io`
+  `soliplex-tui` targets) installing the release wheels; pushed to `ghcr.io`
   by `.github/workflows/image.yaml` (called from `pypi.yaml`) with tags from
   `scripts/image_tags.py`, after `scripts/smoke_image.sh` passes; see
   `docs/docker.md`

@@ -13,6 +13,12 @@ resolution-markers = [
     "python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
+[manifest]
+members = [
+    "soliplex",
+    "soliplex-skillkit",
+]
+
 [[package]]
 name = "ag-ui-protocol"
 version = "1.0.0"
@@ -3654,6 +3660,7 @@ dependencies = [
     { name = "python-keycloak" },
     { name = "python-multipart" },
     { name = "skills-ref" },
+    { name = "soliplex-skillkit" },
     { name = "sqlmodel" },
     { name = "starlette" },
     { name = "uvicorn", extra = ["standard"] },
@@ -3723,6 +3730,7 @@ requires-dist = [
     { name = "python-keycloak" },
     { name = "python-multipart", specifier = ">=0.0.31" },
     { name = "skills-ref" },
+    { name = "soliplex-skillkit", editable = "skillkit" },
     { name = "sqlmodel" },
     { name = "starlette", specifier = ">=1.3.1" },
     { name = "uvicorn", extras = ["standard"] },
@@ -3746,6 +3754,21 @@ tui = [
     { name = "textual-fspicker" },
     { name = "textual-serve" },
     { name = "typer" },
+]
+
+[[package]]
+name = "soliplex-skillkit"
+version = "0.97.dev0"
+source = { editable = "skillkit" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "pydantic-monty" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "pydantic" },
+    { name = "pydantic-monty", specifier = ">=1.7,<1.8" },
 ]
 
 [[package]]

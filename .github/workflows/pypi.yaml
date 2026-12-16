@@ -28,19 +28,23 @@ jobs:
       - name: Read the project version
         id: version
         run: echo "version=$(uv version --short)" >> "$GITHUB_OUTPUT"
-      - name: Build soliplex
-        run: uv build --sdist --wheel
-      # The images install this very wheel (#1439).
+      # 'soliplex' and 'soliplex-skillkit' share the version.  The release
+      # prep commit lands on a release branch, which no test workflow runs.
+      - name: Check the release versions
+        run: uv run pytest --no-cov tests/unit/test_release_versions.py
+      - name: Build soliplex and soliplex-skillkit
+        run: uv build --all-packages --sdist --wheel
+      # The images install these very wheels (#1439).
       - name: Keep the distributions for the image build
         uses: actions/upload-artifact@v6
         with:
           name: dist
           path: dist/
           if-no-files-found: error
-      - name: Publish soliplex
+      - name: Publish soliplex and soliplex-skillkit
         run: uv publish --token ${{ secrets.PYPI_API_TOKEN }}
 
-  # Push the container images once the wheel they install is on PyPI.
+  # Push the container images once the wheels they install are on PyPI.
   image:
     needs: build
     permissions:

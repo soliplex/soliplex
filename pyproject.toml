@@ -45,6 +45,7 @@ dependencies = [
     "python-keycloak",
     "python-multipart >= 0.0.31",  # Multiple CVEs
     "skills-ref",
+    "soliplex-skillkit == 0.97dev0",
     "sqlmodel",
     "starlette >= 1.3.1",  # Multiple CVEs
     "uvicorn[standard]",
@@ -67,6 +68,12 @@ postgres = [
 postgres-binary = [
     "psycopg[binary]",
 ]
+
+[tool.uv.workspace]
+members = ["skillkit"]
+
+[tool.uv.sources]
+soliplex-skillkit = { workspace = true }
 
 [project.scripts]
 soliplex-cli = "soliplex.cli.main:main"
@@ -98,14 +105,14 @@ tui = [
 pythonpath = [".", "tests/unit"]
 python_files = "test_*.py"
 # skip 'tests/functional' by default
-testpaths = ["tests/unit"]
+testpaths = ["tests/unit", "skillkit/tests"]
 # 'src/soliplex' (a path), not 'soliplex' (the importable name):
 # 'soliplex' is a namespace package, and coverage cannot enumerate one
 # by walking the filesystem, so a package-name target silently measures
 # only the modules some test happened to import.  A path target reports
 # never-imported modules at 0%, which is what makes 'omit' below the
 # single place that decides what is exempt.
-addopts = "--cov=src/soliplex --cov=tests/unit --cov=scripts --cov=skills/soliplex-docs/scripts --cov-branch --cov-fail-under=100"
+addopts = "--cov=src/soliplex --cov=tests/unit --cov=scripts --cov=skills/soliplex-docs/scripts --cov=skillkit/src/soliplex/skillkit --cov=skillkit/tests --cov-branch --cov-fail-under=100"
 filterwarnings = [
     # "ignore::DeprecationWarning:<source-package>",
 ]
