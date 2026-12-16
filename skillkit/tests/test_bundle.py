@@ -521,6 +521,35 @@ def test_parse_prefix_refused(text, reason):
     with pytest.raises(bundle.InvalidPrefix) as exc_info:
         bundle.parse_prefix(text)
 
-    assert exc_info.value.prefix == text
+    assert exc_info.value.url == text
     assert exc_info.value.reason == reason
     assert str(exc_info.value) == f"prefix {text!r}: {reason}"
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("https://Example.COM/api/data", "https://example.com/api/data"),
+        ("https://example.com:443/a/", "https://example.com/a/"),
+        ("https://example.com", "https://example.com/"),
+    ],
+)
+def test_parse_url(text, expected):
+    assert bundle.parse_url(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, reason",
+    [
+        ("http://example.com/a", "must use https"),
+        ("https://example.com/a?b=1", "must not contain a query"),
+        ("https://example.com/a/../b", "path must not contain '.' or '..'"),
+    ],
+)
+def test_parse_url_refused(text, reason):
+    with pytest.raises(bundle.InvalidUrl) as exc_info:
+        bundle.parse_url(text)
+
+    assert not isinstance(exc_info.value, bundle.InvalidPrefix)
+    assert exc_info.value.reason == reason
+    assert str(exc_info.value) == f"url {text!r}: {reason}"

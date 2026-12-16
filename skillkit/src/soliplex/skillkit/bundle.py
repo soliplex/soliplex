@@ -39,11 +39,17 @@ class BundleError(ValueError):
         super().__init__("\n".join(failures))
 
 
-class InvalidPrefix(ValueError):
-    def __init__(self, prefix: str, reason: str):
-        self.prefix = prefix
+class InvalidUrl(ValueError):
+    kind = "url"
+
+    def __init__(self, url: str, reason: str):
+        self.url = url
         self.reason = reason
-        super().__init__(f"prefix {prefix!r}: {reason}")
+        super().__init__(f"{self.kind} {url!r}: {reason}")
+
+
+class InvalidPrefix(InvalidUrl):
+    kind = "prefix"
 
 
 class InvalidName(ValueError):
@@ -68,50 +74,59 @@ class UnsupportedAnnotation(ValueError):
 
 def parse_prefix(text: str) -> str:
     """Return the network prefix 'text' in normalised form."""
+    host, path = _split_url(text, InvalidPrefix)
+    if not path.endswith("/"):
+        raise InvalidPrefix(text, "path must end in '/'")
+    return f"https://{host}{path}"
+
+
+def parse_url(text: str) -> str:
+    """Return the URL 'text' in the normalised form of 'parse_prefix'."""
+    host, path = _split_url(text, InvalidUrl)
+    return f"https://{host}{path or '/'}"
+
+
+def _split_url(text: str, error: type[InvalidUrl]) -> tuple[str, str]:
     if "\\" in text:
-        raise InvalidPrefix(text, "must not contain backslashes")
+        raise error(text, "must not contain backslashes")
     if any(char.isspace() or not char.isprintable() for char in text):
-        raise InvalidPrefix(
-            text, "must not contain whitespace or control characters"
-        )
+        raise error(text, "must not contain whitespace or control characters")
     if "?" in text:
-        raise InvalidPrefix(text, "must not contain a query")
+        raise error(text, "must not contain a query")
     if "#" in text:
-        raise InvalidPrefix(text, "must not contain a fragment")
+        raise error(text, "must not contain a fragment")
     try:
         parts = urllib.parse.urlsplit(text)
     except ValueError:
-        raise InvalidPrefix(text, "is not a valid URL") from None
+        raise error(text, "is not a valid URL") from None
     if parts.scheme != "https":
-        raise InvalidPrefix(text, "must use https")
+        raise error(text, "must use https")
     if parts.username is not None:
-        raise InvalidPrefix(text, "must not contain userinfo")
+        raise error(text, "must not contain userinfo")
     try:
         port = parts.port
     except ValueError:
-        raise InvalidPrefix(text, "port must be 443") from None
+        raise error(text, "port must be 443") from None
     if port not in (None, 443):
-        raise InvalidPrefix(text, "port must be 443")
+        raise error(text, "port must be 443")
     if not parts.hostname:
-        raise InvalidPrefix(text, "must name a host")
+        raise error(text, "must name a host")
     try:
         ipaddress.ip_address(parts.hostname)
     except ValueError:
         pass
     else:
-        raise InvalidPrefix(text, "host must be a domain name")
+        raise error(text, "host must be a domain name")
     try:
         host = parts.hostname.encode("idna").decode("ascii")
     except UnicodeError:
-        raise InvalidPrefix(text, "host is not a valid domain name") from None
+        raise error(text, "host is not a valid domain name") from None
     path = parts.path
-    if not path.endswith("/"):
-        raise InvalidPrefix(text, "path must end in '/'")
     if "%2e" in path.lower() or "%2f" in path.lower():
-        raise InvalidPrefix(text, "path must not encode '.' or '/'")
+        raise error(text, "path must not encode '.' or '/'")
     if {".", ".."} & set(path.split("/")):
-        raise InvalidPrefix(text, "path must not contain '.' or '..'")
-    return f"https://{host}{path}"
+        raise error(text, "path must not contain '.' or '..'")
+    return host, path
 
 
 def _check_name(value: str) -> str:

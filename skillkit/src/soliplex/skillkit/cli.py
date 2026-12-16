@@ -1,15 +1,18 @@
 """The 'skillkit' command."""
 
 import argparse
+import asyncio
 import pathlib
 import sys
 
 from soliplex.skillkit import bundle
+from soliplex.skillkit import runner
 
 
 def _check(args: argparse.Namespace) -> int:
     try:
         skill = bundle.load_bundle(args.directory)
+        asyncio.run(runner.check_bundle(skill))
     except bundle.BundleError as exc:
         for failure in exc.failures:
             print(failure, file=sys.stderr)

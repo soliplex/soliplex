@@ -1,5 +1,7 @@
 """ICAO station codes and service responses, shared by this skill's scripts."""
 
+from soliplex import http
+
 
 def check_station(code: str) -> str:
     """Return 'code' as an upper-case four-character ICAO airport code."""
@@ -9,7 +11,7 @@ def check_station(code: str) -> str:
     return code
 
 
-def response_text(resp: dict) -> str:
+def response_text(resp: http.Response) -> str:
     """Return the body of a 200 response, '' for 204, and raise otherwise."""
     if resp["status"] == 204:
         return ""

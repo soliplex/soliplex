@@ -13,6 +13,7 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 dependencies = [
+    "httpx",
     "pydantic",
     "pydantic-monty >= 1.7, < 1.8",
     "pyyaml",

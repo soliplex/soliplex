@@ -30,7 +30,7 @@ def taf_ceiling(clouds: list[dict]) -> int | None:
     return min(bases) if bases else None
 
 
-def rows(resp: dict) -> list:
+def rows(resp: http.Response) -> list:
     return json.loads(response_text(resp) or "[]")
 
 

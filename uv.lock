@@ -3761,6 +3761,7 @@ name = "soliplex-skillkit"
 version = "0.97.dev0"
 source = { editable = "skillkit" }
 dependencies = [
+    { name = "httpx" },
     { name = "pydantic" },
     { name = "pydantic-monty" },
     { name = "pyyaml" },
@@ -3768,6 +3769,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx" },
     { name = "pydantic" },
     { name = "pydantic-monty", specifier = ">=1.7,<1.8" },
     { name = "pyyaml" },
