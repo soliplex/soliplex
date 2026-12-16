@@ -15,7 +15,6 @@ from haiku.rag import config as hr_config
 from soliplex import secrets
 from soliplex.capabilities import filesystem as cap_fs
 
-from . import _utils
 from . import agents as config_agents
 from . import agui as config_agui
 from . import authsystem as config_authsystem
@@ -30,6 +29,7 @@ from . import routing as config_routing
 from . import secrets as config_secrets
 from . import skills as config_skills
 from . import sse_delivery as config_sse_delivery
+from . import utils as config_utils
 
 # from . import quizzes as config_quizzes
 # from . import rag as config_rag
@@ -46,11 +46,7 @@ ENVIRONMENT_PATTERN = config_interp.ENVIRONMENT_PATTERN
 ENVIRONMENT_RE = config_interp.ENVIRONMENT_RE
 
 _both_embedded_field = config_interp.both_embedded_field
-_default_dict_field = _utils._default_dict_field
-_default_list_field = _utils._default_list_field
 _env_whole_or_literal_field = config_interp.env_whole_or_literal_field
-_no_repr_no_compare_dict = _utils._no_repr_no_compare_dict
-_no_repr_no_compare_none = _utils._no_repr_no_compare_none
 
 
 # Callback for "shadowed room" probe passed to '_load_room_configs'
@@ -393,14 +389,14 @@ class InstallationConfig:
     # ASGI middleware (Scarlett pattern).
     #
     middleware_stack: list[config_middleware.MiddlewareConfig] = (
-        _utils._default_list_field()
+        config_utils.default_list_field()
     )
 
     #
     # FastAPI routers to be configured during app startup
     #
     app_router_operations: list[config_routing.AppRouterOperations] = (
-        _utils._default_list_field()
+        config_utils.default_list_field()
     )
 
     def resolve_app_routers(self):
@@ -451,7 +447,9 @@ class InstallationConfig:
     #
     # Secrets name values looked up from env vars or other sources.
     #
-    secrets: list[config_secrets.SecretConfig] = _default_list_field()
+    secrets: list[config_secrets.SecretConfig] = (
+        config_utils.default_list_field()
+    )
     _secrets_map: dict[str, config_secrets.SecretConfig] = None
 
     @property
@@ -496,9 +494,11 @@ class InstallationConfig:
     #
 
     # Values from installation config file.
-    _environment_from_config: dict[str, str] = _no_repr_no_compare_dict()
+    _environment_from_config: dict[str, str] = (
+        config_utils.no_repr_no_compare_dict()
+    )
 
-    environment: dict[str, typing.Any] = _default_dict_field()
+    environment: dict[str, typing.Any] = config_utils.default_dict_field()
 
     def get_environment_sources(self, key) -> list[EnvironmentSource]:
         """Return sources available for an environment key
@@ -617,7 +617,9 @@ class InstallationConfig:
     #
     # Agent configurations not bound to a room or completion.
     #
-    agent_configs: list[config_agents.AgentConfigTypes] = _default_list_field()
+    agent_configs: list[config_agents.AgentConfigTypes] = (
+        config_utils.default_list_field()
+    )
     _agent_configs_map: config_agents.AgentConfigMap = None
 
     title_agent_config_id: str | None = None

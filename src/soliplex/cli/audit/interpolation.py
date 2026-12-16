@@ -5,8 +5,8 @@ import enum
 import pathlib
 
 from soliplex import installation
-from soliplex.config import _utils as config_utils
 from soliplex.config import interpolation as config_interp
+from soliplex.config import utils as config_utils
 
 # ---------------------------------------------------------------------------
 # Interpolation markers which will not resolve as written.
@@ -179,7 +179,7 @@ def _make_interpolation_finding(
 
     return _InterpolationFinding(
         code=code,
-        config_type=config_utils._dotted_name(type(config)),
+        config_type=config_utils.dotted_name(type(config)),
         config_id=getattr(config, "id", None),
         config_path=getattr(config, "_config_path", None),
         field_name=field_name,

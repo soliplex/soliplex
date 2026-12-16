@@ -8,10 +8,7 @@ import fastapi
 
 from soliplex.config import installation as config_installation
 
-from . import _utils
-
-_no_repr = _utils._no_repr
-_default_dict_field = _utils._default_dict_field
+from . import utils as config_utils
 
 
 @typing.runtime_checkable
@@ -57,7 +54,7 @@ class MiddlewareConfig:
         Without a factory needing an 'InstallationConfig':
         ```
         factory = functools.partial(
-            _utils._from_dotted_name(mw_config.app_factory),
+            config_utils.from_dotted_name(mw_config.app_factory),
             **mw_config.extra_params,
         )
         app = factory(app)
@@ -66,7 +63,7 @@ class MiddlewareConfig:
         With a factory needing an 'InstallationConfig':
         ```
         factory = functools.partial(
-            _utils._from_dotted_name(mw_config.app_factory),
+            config_utils.from_dotted_name(mw_config.app_factory),
             installation_config=i_config,
             **mw_config.extra_params,
         )
@@ -76,19 +73,19 @@ class MiddlewareConfig:
 
     name: str
     app_factory: MiddlewareFactory
-    extra_params: dict[str, typing.Any] = _default_dict_field()
+    extra_params: dict[str, typing.Any] = config_utils.default_dict_field()
 
     @classmethod
     def from_yaml(cls, yaml_config: dict):
         app_factory = yaml_config["app_factory"]
-        yaml_config["app_factory"] = _utils._from_dotted_name(app_factory)
+        yaml_config["app_factory"] = config_utils.from_dotted_name(app_factory)
         return cls(**yaml_config)
 
     @property
     def as_yaml(self):
         result = {
             "name": self.name,
-            "app_factory": _utils._dotted_name(self.app_factory),
+            "app_factory": config_utils.dotted_name(self.app_factory),
         }
 
         if self.extra_params:

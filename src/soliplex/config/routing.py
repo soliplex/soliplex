@@ -7,8 +7,8 @@ import typing
 import fastapi
 from bubble_sandbox import sandbox as bs_sandbox
 
-from . import _utils
 from . import exceptions as config_exc
+from . import utils as config_utils
 
 APP_ROUTERS_BY_GROUP_NAME = {
     # "group_name": (router, router_name, **kw)
@@ -45,9 +45,9 @@ class AppRouterOperationKindMismatch(ValueError):
 class APIRouterKwargs:
     prefix: str | None = "/api"
     tags: list[str] | None = None
-    dependencies: list[_utils.DottedName] | None = None
+    dependencies: list[config_utils.DottedName] | None = None
 
-    default_response_class: _utils.DottedName | None = None
+    default_response_class: config_utils.DottedName | None = None
     deprecated: bool | None = None
 
     @property
@@ -106,7 +106,7 @@ class AddAppRouter(_AppRouterOperationBase, APIRouterKwargs):
     """Add a new router config for a group name"""
 
     kind: typing.ClassVar[str] = "add"
-    router_name: _utils.DottedName  # importable
+    router_name: config_utils.DottedName  # importable
     replace_existing: bool = False
 
     # Set in '_AppRouterOperationBase.from_yaml' above
@@ -135,7 +135,7 @@ class AddAppRouter(_AppRouterOperationBase, APIRouterKwargs):
         if self.group_name in registry and not self.replace_existing:
             raise AppRoutingGroupAlreadyExists(self.group_name)
 
-        router = _utils._from_dotted_name(self.router_name)
+        router = config_utils.from_dotted_name(self.router_name)
         registry[self.group_name] = (
             router,
             self.router_name,
@@ -256,7 +256,7 @@ def _default_router_names() -> dict[str, str]:
 
 def register_default_routers():
     for group_name, router_name in _default_router_names().items():
-        router = _utils._from_dotted_name(router_name)
+        router = config_utils.from_dotted_name(router_name)
         APP_ROUTERS_BY_GROUP_NAME[group_name] = (
             router,
             router_name,

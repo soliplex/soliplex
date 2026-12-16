@@ -11,10 +11,10 @@ from urllib import parse as url_parse
 
 from pydantic_ai import tools as ai_tools
 
-from . import _utils
 from . import exceptions as config_exc
 from . import interpolation as config_interp
 from . import rag as config_rag
+from . import utils as config_utils
 
 if typing.TYPE_CHECKING:  # avoid an import cycle at runtime
     from . import installation as config_installation
@@ -66,10 +66,10 @@ class AIToolParams:
     _config_path: pathlib.Path = None
 
     # These dotted names are resolved inside 'as_aitool_ctor_kwargs'
-    _prepare: _utils.DottedName | None = None
-    _args_validator: _utils.DottedName | None = None
-    _schema_generator: _utils.DottedName | None = None
-    _function_schema: _utils.DottedName | None = None
+    _prepare: config_utils.DottedName | None = None
+    _args_validator: config_utils.DottedName | None = None
+    _schema_generator: config_utils.DottedName | None = None
+    _function_schema: config_utils.DottedName | None = None
 
     @classmethod
     def from_yaml(
@@ -105,28 +105,28 @@ class AIToolParams:
     @property
     def prepare(self) -> ai_tools.ToolPrepareFunc | None:
         if self._prepare is not None:
-            return _utils._from_dotted_name(self._prepare)
+            return config_utils.from_dotted_name(self._prepare)
         else:
             return None
 
     @property
     def args_validator(self) -> ai_tools.ArgsValidatorFunc | None:
         if self._args_validator is not None:
-            return _utils._from_dotted_name(self._args_validator)
+            return config_utils.from_dotted_name(self._args_validator)
         else:
             return None
 
     @property
     def schema_generator(self) -> type[ai_tools.GenerateJsonSchema] | None:
         if self._schema_generator is not None:
-            return _utils._from_dotted_name(self._schema_generator)
+            return config_utils.from_dotted_name(self._schema_generator)
         else:
             return None
 
     @property
     def function_schema(self) -> FunctionSchema | None:
         if self._function_schema is not None:
-            return _utils._from_dotted_name(self._function_schema)
+            return config_utils.from_dotted_name(self._function_schema)
         else:
             return None
 
@@ -189,7 +189,7 @@ class AIToolParams:
 
 @dataclasses.dataclass(kw_only=True)
 class ToolConfig:
-    tool_name: _utils.DottedName
+    tool_name: config_utils.DottedName
     allow_mcp: bool = False
     agui_feature_names: tuple[str] = ()
     _ai_tool_params: AIToolParams | None = None
@@ -198,7 +198,7 @@ class ToolConfig:
 
     # Set in 'from_yaml' below
     _installation_config: config_installation.InstallationConfig = (
-        _utils._no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
     _config_path: pathlib.Path = None
 
@@ -266,7 +266,7 @@ class ToolConfig:
     @property
     def tool(self):
         if self._tool is None:
-            self._tool = _utils._from_dotted_name(self.tool_name)
+            self._tool = config_utils.from_dotted_name(self.tool_name)
 
         return self._tool
 
@@ -457,7 +457,7 @@ class Stdio_MCP_ClientToolsetConfig:
 
     # set in 'from_yaml' class factory
     _installation_config: config_installation.InstallationConfig = (
-        _utils._no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
     _config_path: pathlib.Path = None
 
@@ -530,7 +530,7 @@ class _Remote_MCP_ClientToolsetConfig:
 
     # set in 'from_yaml' class factory
     _installation_config: config_installation.InstallationConfig = (
-        _utils._no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
     _config_path: pathlib.Path = None
 

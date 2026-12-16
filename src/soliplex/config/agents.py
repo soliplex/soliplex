@@ -20,18 +20,15 @@ from pydantic_ai.providers import ollama as ollama_providers
 from pydantic_ai.providers import openai as openai_providers
 from pydantic_ai.providers import vllm as vllm_providers
 
-from . import _utils
 from . import exceptions
 from . import interpolation as config_interp
+from . import utils as config_utils
 
 if typing.TYPE_CHECKING:  # avoid an import cycle at runtime
     from . import installation as config_installation
 
-_default_dict_field = _utils._default_dict_field
-_default_list_field = _utils._default_list_field
 _env_embedded_field = config_interp.env_embedded_field
 _no_interpolation_field = config_interp.no_interpolation_field
-_no_repr_no_compare_none = _utils._no_repr_no_compare_none
 _secret_whole_field = config_interp.secret_whole_field
 
 HAS_V_NUMBER_SUFFIX = r".*/v\d+"
@@ -130,7 +127,7 @@ def _apply_agent_config_template(
 @dataclasses.dataclass(kw_only=True)
 class AgentCapabilityConfig:
     name: str
-    kwargs: dict[str, typing.Any] = _default_dict_field()
+    kwargs: dict[str, typing.Any] = config_utils.default_dict_field()
 
     _config_path: pathlib.Path = None
 
@@ -200,13 +197,15 @@ class AgentConfig:
     # images (the capability runs on this agent's model, not haiku.rag's).
     multimodal: bool = False
 
-    _capability_configs: list[AgentCapabilityConfig] = _default_list_field()
+    _capability_configs: list[AgentCapabilityConfig] = (
+        config_utils.default_list_field()
+    )
 
     agui_feature_names: tuple[str] = ()
 
     # Set by `from_yaml` factory
     _installation_config: config_installation.InstallationConfig = (
-        _no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
     _config_path: pathlib.Path = None
 
@@ -290,7 +289,7 @@ class AgentConfig:
         if self._config_path is None:
             raise exceptions.NoConfigPath()
 
-        return _utils._local_path(
+        return config_utils.local_path(
             self._config_path.parent,
             self._system_prompt_path,
         )
@@ -381,10 +380,10 @@ AgentFactory = abc.Callable[[], ai_ag_abstract.AbstractAgent]
 @dataclasses.dataclass(kw_only=True)
 class FactoryAgentConfig:
     id: str
-    factory_name: _utils.DottedName
+    factory_name: config_utils.DottedName
     kind: typing.ClassVar[str] = "factory"
     with_agent_config: bool = False
-    extra_config: dict[str, typing.Any] = _default_dict_field()
+    extra_config: dict[str, typing.Any] = config_utils.default_dict_field()
 
     agui_feature_names: tuple[str] = ()
 
@@ -392,7 +391,7 @@ class FactoryAgentConfig:
 
     # Set by `from_yaml` factory
     _installation_config: config_installation.InstallationConfig = (
-        _no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
     _config_path: pathlib.Path = None
 
@@ -403,7 +402,7 @@ class FactoryAgentConfig:
     @property
     def factory(self) -> AgentFactory:
         if self._factory is None:
-            factory = _utils._from_dotted_name(self.factory_name)
+            factory = config_utils.from_dotted_name(self.factory_name)
 
             if self.with_agent_config:
                 self._factory = functools.update_wrapper(

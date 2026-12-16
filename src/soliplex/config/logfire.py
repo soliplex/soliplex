@@ -6,15 +6,14 @@ import typing
 
 import logfire
 
-from . import _utils
 from . import exceptions as config_exc
 from . import interpolation as config_interp
+from . import utils as config_utils
 
 if typing.TYPE_CHECKING:  # avoid an import cycle at runtime
     from . import installation as config_installation
 
 _env_whole_or_literal_field = config_interp.env_whole_or_literal_field
-_no_repr_no_compare_none = _utils._no_repr_no_compare_none
 _secret_whole_field = config_interp.secret_whole_field
 
 
@@ -136,7 +135,7 @@ class LogfireConfig:
 
     # Set by `from_yaml` factory
     _installation_config: config_installation.InstallationConfig = (
-        _no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
     _config_path: pathlib.Path = None
 

@@ -4,15 +4,12 @@ import dataclasses
 import pathlib
 import typing
 
-from . import _utils
 from . import agents as config_agents
 from . import tools as config_tools
+from . import utils as config_utils
 
 if typing.TYPE_CHECKING:  # avoid an import cycle at runtime
     from . import installation as config_installation
-
-_no_repr_no_compare_none = _utils._no_repr_no_compare_none
-_default_dict_field = _utils._default_dict_field
 
 # ============================================================================
 #   Completions endpoint-related configuration types
@@ -34,14 +31,16 @@ class CompletionConfig:
     #
     # Tool options
     #
-    tool_configs: config_tools.ToolConfigMap = _default_dict_field()
+    tool_configs: config_tools.ToolConfigMap = (
+        config_utils.default_dict_field()
+    )
     mcp_client_toolset_configs: config_tools.MCP_ClientToolsetConfigMap = (
-        _default_dict_field()
+        config_utils.default_dict_field()
     )
 
     # Set by `from_yaml` factory
     _installation_config: config_installation.InstallationConfig = (
-        _no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
     _config_path: pathlib.Path = None
 

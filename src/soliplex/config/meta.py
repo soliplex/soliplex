@@ -6,20 +6,13 @@ import typing
 
 from soliplex import authz
 
-from . import _utils
 from . import agents as config_agents
 from . import agui as config_agui
 from . import exceptions as config_exc
 from . import secrets as config_secrets
 from . import skills as config_skills
 from . import tools as config_tools
-
-_no_repr = _utils._no_repr
-_no_repr_no_compare = _utils._no_repr_no_compare
-_no_repr_no_compare_none = _utils._no_repr_no_compare_none
-_no_repr_no_compare_dict = _utils._no_repr_no_compare_dict
-_default_list_field = _utils._default_list_field
-_default_dict_field = _utils._default_dict_field
+from . import utils as config_utils
 
 
 class ExtraneousKeys(TypeError):
@@ -38,8 +31,8 @@ class WrapperForUnknownToolConfig(ValueError):
         self.tool_config_klass = tool_config_klass
         self.wrapper_klass = wrapper_klass
 
-        tck_dotted = _utils._dotted_name(tool_config_klass)
-        wk_dotted = _utils._dotted_name(wrapper_klass)
+        tck_dotted = config_utils.dotted_name(tool_config_klass)
+        wk_dotted = config_utils.dotted_name(wrapper_klass)
 
         # It is the *name* which is unregistered: 'tool_config_klass'
         # may well be registered, under some other name.
@@ -55,7 +48,7 @@ class GetterForUnknownSecretSource(ValueError):
         self.kind = kind
         self.func = func
 
-        func_dotted = _utils._dotted_name(func)
+        func_dotted = config_utils.dotted_name(func)
 
         super().__init__(
             f"Getter '{func_dotted}' cannot be registered "
@@ -93,7 +86,7 @@ class AGUI_FeatureConfigMeta:
     @classmethod
     def from_yaml(cls, yaml_config: dict):
         model_klass = yaml_config["model_klass"]
-        yaml_config["model_klass"] = _utils._from_dotted_name(model_klass)
+        yaml_config["model_klass"] = config_utils.from_dotted_name(model_klass)
         return cls(**yaml_config)
 
 
@@ -110,7 +103,7 @@ class RunInputFixupConfigMeta:
     @classmethod
     def from_yaml(cls, yaml_config: dict):
         func = yaml_config["func"]
-        yaml_config["func"] = _utils._from_dotted_name(func)
+        yaml_config["func"] = config_utils.from_dotted_name(func)
         return cls(**yaml_config)
 
 
@@ -154,18 +147,18 @@ class _ConfigKlassOnlyMeta(_RegistryKeyMeta):
     config_klass: typing.Any
 
     @classmethod
-    def from_yaml(cls, yaml_config: _utils.DottedName | dict):
+    def from_yaml(cls, yaml_config: config_utils.DottedName | dict):
         extra = {}
 
-        if isinstance(yaml_config, _utils.DottedName):
-            config_klass = _utils._from_dotted_name(yaml_config)
+        if isinstance(yaml_config, config_utils.DottedName):
+            config_klass = config_utils.from_dotted_name(yaml_config)
         else:
             extraneous_keys = set(yaml_config) - cls._ALLOWED_KEYS
 
             if extraneous_keys:
                 raise ExtraneousKeys(cls._ALLOWED_KEYS, extraneous_keys)
 
-            config_klass = _utils._from_dotted_name(
+            config_klass = config_utils.from_dotted_name(
                 yaml_config["config_klass"]
             )
             # Any remaining allowed key which is also a field of the
@@ -195,7 +188,7 @@ class ToolConfigMeta(_ConfigKlassOnlyMeta):
         compatible with the category for which it is used.
 
         If passed as a string to 'from_yaml', it is resolved via
-        '_utils._from_dotted_name'.
+        'config_utils.from_dotted_name'.
 
     'wrapper_klass'
         No-op fossil from 'ConfigMeta'; accepted by 'from_yaml' (see
@@ -222,7 +215,7 @@ class ToolConfigMeta(_ConfigKlassOnlyMeta):
     )
     _KEY_FIELD: KeyField = "tool_name"
 
-    tool_name: _utils.DottedName | None = None
+    tool_name: config_utils.DottedName | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -234,7 +227,7 @@ class MCP_ToolsetConfigMeta(_ConfigKlassOnlyMeta):
         compatible with the category for which it is used.
 
         If passed as a string to 'from_yaml', it is resolved via
-        '_utils._from_dotted_name'.
+        'config_utils.from_dotted_name'.
 
     'wrapper_klass'
         No-op fossil from 'ConfigMeta'; accepted by 'from_yaml' (see
@@ -273,13 +266,13 @@ class MCP_ServerToolWrapperConfigMeta(_RegistryKeyMeta):
         compatible with the category for which it is used.
 
         If passed as a string to 'from_yaml', it is resolved via
-        '_utils._from_dotted_name'.
+        'config_utils.from_dotted_name'.
 
     'wrapper_klass'
         a class or factory used to wrap instances of 'config_klass'
 
         If passed as a string to 'from_yaml', it is resolved via
-        '_utils._from_dotted_name'.
+        'config_utils.from_dotted_name'.
 
     'registered_func'
         No-op fossil from 'ConfigMeta'; accepted by 'from_yaml' (see
@@ -305,12 +298,16 @@ class MCP_ServerToolWrapperConfigMeta(_RegistryKeyMeta):
 
     config_klass: typing.Any
     wrapper_klass: typing.Any
-    tool_name: _utils.DottedName | None = None
+    tool_name: config_utils.DottedName | None = None
 
     @classmethod
-    def from_yaml(cls, yaml_config: _utils.DottedName | dict):
-        config_klass = _utils._from_dotted_name(yaml_config["config_klass"])
-        wrapper_klass = _utils._from_dotted_name(yaml_config["wrapper_klass"])
+    def from_yaml(cls, yaml_config: config_utils.DottedName | dict):
+        config_klass = config_utils.from_dotted_name(
+            yaml_config["config_klass"]
+        )
+        wrapper_klass = config_utils.from_dotted_name(
+            yaml_config["wrapper_klass"]
+        )
 
         return cls(
             config_klass=config_klass,
@@ -328,7 +325,7 @@ class SkillConfigMeta(_ConfigKlassOnlyMeta):
         compatible with the category for which it is used.
 
         If passed as a string to 'from_yaml', it is resolved via
-        '_utils._from_dotted_name'.
+        'config_utils.from_dotted_name'.
 
     'wrapper_klass'
         No-op fossil from 'ConfigMeta'; accepted by 'from_yaml' (see
@@ -367,7 +364,7 @@ class AgentCapabilityConfigMeta(_ConfigKlassOnlyMeta):
         compatible with the category for which it is used.
 
         If passed as a string to 'from_yaml', it is resolved via
-        '_utils._from_dotted_name'.
+        'config_utils.from_dotted_name'.
 
     'wrapper_klass'
         No-op fossil from 'ConfigMeta'; accepted by 'from_yaml' (see
@@ -396,7 +393,7 @@ class AgentCapabilityConfigMeta(_ConfigKlassOnlyMeta):
     )
     _KEY_FIELD: KeyField = "capability_name"
 
-    capability_name: _utils.DottedName | None = None
+    capability_name: config_utils.DottedName | None = None
 
     def _key_from_config_klass(self) -> str:
         return self.config_klass.__name__
@@ -415,7 +412,7 @@ class AgentConfigMeta(_ConfigKlassOnlyMeta):
         compatible with the category for which it is used.
 
         If passed as a string to 'from_yaml', it is resolved via
-        '_utils._from_dotted_name'.
+        'config_utils.from_dotted_name'.
 
     'wrapper_klass'
         No-op fossil from 'ConfigMeta'; accepted by 'from_yaml' (see
@@ -454,7 +451,7 @@ class SecretSourceMeta(_ConfigKlassOnlyMeta):
         compatible with the category for which it is used.
 
         If passed as a string to 'from_yaml', it is resolved via
-        '_utils._from_dotted_name'.
+        'config_utils.from_dotted_name'.
 
     The getter which resolves a secret from an instance of 'config_klass'
     is registered separately, via 'SecretGetterConfigMeta'. A YAML entry
@@ -504,7 +501,7 @@ class SecretGetterConfigMeta:
     @classmethod
     def from_yaml(cls, yaml_config: dict):
         func = yaml_config["func"]
-        yaml_config["func"] = _utils._from_dotted_name(func)
+        yaml_config["func"] = config_utils.from_dotted_name(func)
         return cls(**yaml_config)
 
 
@@ -528,7 +525,7 @@ class JSONPathFunctionConfigMeta:
     @classmethod
     def from_yaml(cls, yaml_config: dict):
         func = yaml_config["func"]
-        yaml_config["func"] = _utils._from_dotted_name(func)
+        yaml_config["func"] = config_utils.from_dotted_name(func)
         return cls(**yaml_config)
 
 
@@ -690,7 +687,7 @@ class InstallationConfigMeta:
             if isinstance(entry, dict) and "registered_func" in entry:
                 entry = dict(entry)
                 registered_func = entry.pop("registered_func")
-                config_klass = _utils._from_dotted_name(
+                config_klass = config_utils.from_dotted_name(
                     entry["config_klass"],
                 )
                 # Follow the entry's own key: the getter has to land
@@ -945,7 +942,7 @@ class InstallationConfigMeta:
         agui_feature_entries = first_clear + [
             {
                 "name": feature.name,
-                "model_klass": _utils._dotted_name(feature.model_klass),
+                "model_klass": config_utils.dotted_name(feature.model_klass),
                 "source": str(feature.source),
             }
             for feature in agui_feature_registry.values()
@@ -953,7 +950,7 @@ class InstallationConfigMeta:
 
         run_input_fixup_registry = config_agui.RUN_INPUT_FIXUPS
         run_input_fixup_entries = first_clear + [
-            {"func": _utils._dotted_name(run_input_fixup)}
+            {"func": config_utils.dotted_name(run_input_fixup)}
             for run_input_fixup in run_input_fixup_registry
         ]
 
@@ -961,7 +958,7 @@ class InstallationConfigMeta:
         tool_config_entries = first_clear + [
             {
                 "tool_name": tool_name,
-                "config_klass": _utils._dotted_name(klass),
+                "config_klass": config_utils.dotted_name(klass),
             }
             for tool_name, klass in tc_registry.items()
         ]
@@ -970,7 +967,7 @@ class InstallationConfigMeta:
         mcp_toolset_config_entries = first_clear + [
             {
                 "kind": kind,
-                "config_klass": _utils._dotted_name(klass),
+                "config_klass": config_utils.dotted_name(klass),
             }
             for kind, klass in mcptc_registry.items()
         ]
@@ -982,10 +979,10 @@ class InstallationConfigMeta:
                 # The tool config registered under this same key: an
                 # alias and the name it aliases resolve to one class,
                 # but each keeps its own wrapper registration.
-                "config_klass": _utils._dotted_name(
+                "config_klass": config_utils.dotted_name(
                     tc_registry[tool_name],
                 ),
-                "wrapper_klass": _utils._dotted_name(wrapper_klass),
+                "wrapper_klass": config_utils.dotted_name(wrapper_klass),
             }
             for tool_name, wrapper_klass in mcptw_registry.items()
         ]
@@ -994,7 +991,7 @@ class InstallationConfigMeta:
         skill_config_entries = first_clear + [
             {
                 "kind": kind,
-                "config_klass": _utils._dotted_name(klass),
+                "config_klass": config_utils.dotted_name(klass),
             }
             for kind, klass in sc_registry.items()
         ]
@@ -1003,7 +1000,7 @@ class InstallationConfigMeta:
         capability_type_entries = first_clear + [
             {
                 "capability_name": capability_name,
-                "config_klass": _utils._dotted_name(klass),
+                "config_klass": config_utils.dotted_name(klass),
             }
             for capability_name, klass in cap_registry.items()
         ]
@@ -1012,7 +1009,7 @@ class InstallationConfigMeta:
         agent_config_entries = first_clear + [
             {
                 "kind": kind,
-                "config_klass": _utils._dotted_name(klass),
+                "config_klass": config_utils.dotted_name(klass),
             }
             for kind, klass in ac_registry.items()
         ]
@@ -1021,20 +1018,20 @@ class InstallationConfigMeta:
         secret_source_entries = first_clear + [
             {
                 "kind": kind,
-                "config_klass": _utils._dotted_name(klass),
+                "config_klass": config_utils.dotted_name(klass),
             }
             for kind, klass in ss_registry.items()
         ]
 
         sg_registry = config_secrets.SECRET_GETTERS_BY_KIND
         secret_getter_entries = first_clear + [
-            {"kind": kind, "func": _utils._dotted_name(func)}
+            {"kind": kind, "func": config_utils.dotted_name(func)}
             for kind, func in sg_registry.items()
         ]
 
         jsonpath_function_registry = authz.registered_jsonpath_functions()
         jsonpath_function_entries = first_clear + [
-            {"name": name, "func": _utils._dotted_name(func)}
+            {"name": name, "func": config_utils.dotted_name(func)}
             for name, func in jsonpath_function_registry.items()
         ]
 

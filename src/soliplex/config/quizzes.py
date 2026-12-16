@@ -8,16 +8,12 @@ import pathlib
 import random
 import typing
 
-from . import _utils
 from . import agents
 from . import exceptions
+from . import utils as config_utils
 
 if typing.TYPE_CHECKING:  # avoid an import cycle at runtime
     from . import installation as config_installation
-
-_no_repr_no_compare_none = _utils._no_repr_no_compare_none
-_default_list_field = _utils._default_list_field
-_default_dict_field = _utils._default_dict_field
 
 
 # ============================================================================
@@ -66,7 +62,7 @@ class QuizQuestionType(enum.StrEnum):
 class QuizQuestionMetadata:
     type: QuizQuestionType
     uuid: str
-    options: list[str] = _default_list_field()
+    options: list[str] = config_utils.default_list_field()
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -92,7 +88,7 @@ class QuizConfig:
 
     # Set by `from_yaml` factory
     _installation_config: config_installation.InstallationConfig = (
-        _no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
     _config_path: pathlib.Path = None
 

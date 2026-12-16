@@ -437,7 +437,7 @@ def test__default_router_names(w_bwrap, exp_names):
 
 
 @mock.patch("soliplex.config.routing._default_router_names")
-@mock.patch("soliplex.config._utils._from_dotted_name")
+@mock.patch("soliplex.config.utils.from_dotted_name")
 def test_register_default_routers(fdn, drn, patched_app_routers):
     drn.return_value = {
         "one": "some.module.router",
