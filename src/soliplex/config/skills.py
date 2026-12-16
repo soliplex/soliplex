@@ -20,16 +20,12 @@ from soliplex.capabilities import filesystem as cap_fs
 from soliplex.config import agui as config_agui
 from soliplex.skills import bwrap_sandbox
 
-from . import _utils
 from . import exceptions as config_exc
 from . import rag as config_rag
+from . import utils as config_utils
 
 if typing.TYPE_CHECKING:  # avoid an import cycle at runtime
     from . import installation as config_installation
-
-_default_dict_field = _utils._default_dict_field
-_default_list_field = _utils._default_list_field
-_no_repr_no_compare_none = _utils._no_repr_no_compare_none
 
 
 # Applied when the room sets no limit.
@@ -142,7 +138,7 @@ class SkillConfig(typing.Protocol):
 @dataclasses.dataclass(kw_only=True)
 class FilesystemSkillConfig:
     _capability: cap_fs.FilesystemCapability
-    _validation_errors: list[str] = _default_list_field()
+    _validation_errors: list[str] = config_utils.default_list_field()
 
     kind: typing.ClassVar[str] = SkillKind.FILESYSTEM
     source: typing.ClassVar[SkillKind] = SkillKind.FILESYSTEM
@@ -396,7 +392,7 @@ class BwrapSandboxSkillConfig:
     # Unset means "whatever the default is", not its value today.
     execution_timeout_seconds: float | None = None
     max_output_chars: int | None = None
-    volumes: bs_models.VolumeMap = _default_dict_field()
+    volumes: bs_models.VolumeMap = config_utils.default_dict_field()
     defer_loading: bool = False
 
     @classmethod
@@ -512,7 +508,7 @@ class EntrypointCapabilityConfig:
     _config_path: pathlib.Path | None = None
 
     name: str
-    params: dict[str, typing.Any] = _default_dict_field()
+    params: dict[str, typing.Any] = config_utils.default_dict_field()
     defer_loading: bool = True
 
     def __post_init__(self) -> None:
@@ -683,11 +679,11 @@ class RoomSkillsConfig:
     """Select native capabilities for a room."""
 
     installation_skill_names: list[InstallationSkillRef] = (
-        _default_list_field()
+        config_utils.default_list_field()
     )
-    _skill_configs: SkillConfigMap = _default_dict_field()
+    _skill_configs: SkillConfigMap = config_utils.default_dict_field()
     _installation_config: config_installation.InstallationConfig = (
-        _no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
     _config_path: pathlib.Path = None
 

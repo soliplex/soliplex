@@ -8,8 +8,8 @@ import typing
 from haiku.rag import client as hr_client
 from haiku.rag import config as hr_config
 
-from . import _utils
 from . import exceptions
+from . import utils as config_utils
 
 if typing.TYPE_CHECKING:  # avoid an import cycle at runtime
     from . import installation as config_installation
@@ -169,7 +169,7 @@ class _RAGConfigBase:
 
     # Normally set via subclass 'from_yaml'
     _installation_config: config_installation.InstallationConfig = (
-        _utils._no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
     _config_path: pathlib.Path = None
 
@@ -255,7 +255,7 @@ class _RAGDatabasesBase:
     downstream has to know which spelling was used.
     """
 
-    rag_databases: list[RAGDatabaseEntry] = _utils._default_list_field()
+    rag_databases: list[RAGDatabaseEntry] = config_utils.default_list_field()
 
     # Sugar for a single unnamed database, folded into 'rag_databases'.
     rag_lancedb_stem: dataclasses.InitVar[str] = None
@@ -263,7 +263,7 @@ class _RAGDatabasesBase:
 
     # Normally set via subclass 'from_yaml'
     _installation_config: config_installation.InstallationConfig = (
-        _utils._no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
     _config_path: pathlib.Path = None
 
@@ -399,7 +399,7 @@ class RAGDatabaseEntry:
 
     # Normally set via 'from_yaml'
     _installation_config: config_installation.InstallationConfig = (
-        _utils._no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
     _config_path: pathlib.Path = None
 

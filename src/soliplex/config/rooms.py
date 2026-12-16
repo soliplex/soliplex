@@ -5,7 +5,6 @@ import pathlib
 import re
 import typing
 
-from . import _utils
 from . import agents as config_agents
 from . import exceptions as config_exc
 from . import quizzes as config_quizzes
@@ -13,13 +12,10 @@ from . import rag as config_rag
 from . import skills as config_skills
 from . import sse_delivery as config_sse_delivery
 from . import tools as config_tools
+from . import utils as config_utils
 
 if typing.TYPE_CHECKING:  # avoid an import cycle at runtime
     from . import installation as config_installation
-
-_no_repr_no_compare_none = _utils._no_repr_no_compare_none
-_default_list_field = _utils._default_list_field
-_default_dict_field = _utils._default_dict_field
 
 # ============================================================================
 #   Room-related configuration types
@@ -79,14 +75,16 @@ class RoomConfig:
     #
     _order: str = None  # defaults to 'id'
     welcome_message: str = None
-    suggestions: list[str] = _default_list_field()
+    suggestions: list[str] = config_utils.default_list_field()
 
     #
     # Tool options
     #
-    tool_configs: config_tools.ToolConfigMap = _default_dict_field()
+    tool_configs: config_tools.ToolConfigMap = (
+        config_utils.default_dict_field()
+    )
     mcp_client_toolset_configs: config_tools.MCP_ClientToolsetConfigMap = (
-        _default_dict_field()
+        config_utils.default_dict_field()
     )
 
     #
@@ -107,19 +105,21 @@ class RoomConfig:
     #
     # Quiz-specific options
     #
-    quizzes: list[config_quizzes.QuizConfig] = _default_list_field()
+    quizzes: list[config_quizzes.QuizConfig] = (
+        config_utils.default_list_field()
+    )
     _quiz_map: config_quizzes.QuizConfigMap = None
 
     # Set by `from_yaml` factory
     _installation_config: config_installation.InstallationConfig = (
-        _no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
     _config_path: pathlib.Path = None
 
     logo_image: dataclasses.InitVar[str] = None
     _logo_image: str = None
 
-    _agui_feature_names: list[str] = _default_list_field()
+    _agui_feature_names: list[str] = config_utils.default_list_field()
 
     def __post_init__(self, logo_image: str | None):
         if is_dunder_room_id(self.id):
@@ -362,7 +362,7 @@ class RoomConfig:
             if self._config_path is None:
                 raise config_exc.NoConfigPath()
 
-            return _utils._local_path(
+            return config_utils.local_path(
                 self._config_path.parent,
                 self._logo_image,
             )

@@ -9,7 +9,6 @@ import pytest
 import yaml
 
 from soliplex import authz
-from soliplex.config import _utils
 from soliplex.config import agents as config_agents
 from soliplex.config import agui as config_agui
 from soliplex.config import exceptions as config_exc
@@ -17,6 +16,7 @@ from soliplex.config import meta as config_meta
 from soliplex.config import secrets as config_secrets
 from soliplex.config import skills as config_skills
 from soliplex.config import tools as config_tools
+from soliplex.config import utils as config_utils
 
 # A registry key which is not the one 'DummyToolConfig' declares,
 # standing in for a backward-compatibility alias.
@@ -1105,7 +1105,7 @@ def test_installationconfigmeta_from_yaml(
                 for klass in patched_mcp_tool_wrappers.values()
             }
             for meta_kw in config_dict_meta["mcp_server_tool_wrappers"]:
-                tool_config_klass = _utils._from_dotted_name(
+                tool_config_klass = config_utils.from_dotted_name(
                     meta_kw["config_klass"]
                 )
                 wrapper_klassname = meta_kw["wrapper_klass"]
@@ -1396,7 +1396,7 @@ def test_installationconfigmeta_from_yaml_w_clear(
         }
         for meta_kw in config_dict_meta["mcp_server_tool_wrappers"]:
             if meta_kw != config_meta.ClearMetaRegistry.MARKER:
-                tool_config_klass = _utils._from_dotted_name(
+                tool_config_klass = config_utils.from_dotted_name(
                     meta_kw["config_klass"]
                 )
                 wrapper_klassname = meta_kw["wrapper_klass"]

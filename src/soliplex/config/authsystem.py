@@ -6,15 +6,13 @@ import pathlib
 import ssl
 import typing
 
-from . import _utils
 from . import exceptions as config_exc
 from . import interpolation as config_interp
+from . import utils as config_utils
 
 if typing.TYPE_CHECKING:  # avoid an import cycle at runtime
     from . import installation as config_installation
 
-_default_list_field = _utils._default_list_field
-_no_repr_no_compare_none = _utils._no_repr_no_compare_none
 _secret_whole_or_literal_field = config_interp.secret_whole_or_literal_field
 
 
@@ -47,7 +45,7 @@ class OIDCAuthSystemConfig:
     oidc_client_pem_path: pathlib.Path = None
     consent_template_path: pathlib.Path = None
 
-    allowed_frontend_origins: list[str] = _default_list_field()
+    allowed_frontend_origins: list[str] = config_utils.default_list_field()
     unlisted_frontend_origin: UnlistedFrontendOriginPolicy = (
         UnlistedFrontendOriginPolicy.CONSENT_REQUIRED
     )
@@ -83,7 +81,7 @@ class OIDCAuthSystemConfig:
             return list(DEFAULT_COOKIE_CLAIMS)
 
     # Required claims: must match values
-    required_claims: dict[str, str] = _utils._default_dict_field()
+    required_claims: dict[str, str] = config_utils.default_dict_field()
 
     @property
     def server_metadata_url(self):
@@ -117,7 +115,7 @@ class OIDCAuthSystemConfig:
 
     # Set in 'from_yaml' below
     _installation_config: config_installation.InstallationConfig = (
-        _no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
     _config_path: pathlib.Path = None
 

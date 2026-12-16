@@ -6,14 +6,12 @@ import typing
 
 from soliplex import secrets
 
-from . import _utils
 from . import exceptions as config_exc
 from . import interpolation
+from . import utils as config_utils
 
 if typing.TYPE_CHECKING:  # avoid an import cycle at runtime
     from . import installation as config_installation
-
-_no_repr_no_compare_none = _utils._no_repr_no_compare_none
 
 # Defined in 'interpolation'; re-exported here for existing importers.
 SECRET_PREFIX = interpolation.SECRET_PREFIX
@@ -92,7 +90,7 @@ class EnvVarSecretSource(_BaseSecretSource):
     # Set by `InstallationConfig.__post_init__`, because the IC instance
     # does not exist yet when our `from_yaml` is called.
     _installation_config: config_installation.InstallationConfig = (
-        _no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
 
     def __post_init__(self):
@@ -116,7 +114,7 @@ class FilePathSecretSource(_BaseSecretSource):
     # Set by `InstallationConfig.__post_init__`, because the IC instance
     # does not exist yet when our `from_yaml` is called.
     _installation_config: config_installation.InstallationConfig = (
-        _no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
 
     @property
@@ -137,7 +135,7 @@ class SubprocessSecretSource(_BaseSecretSource):
     # Set by `InstallationConfig.__post_init__`, because the IC instance
     # does not exist yet when our `from_yaml` is called.
     _installation_config: config_installation.InstallationConfig = (
-        _no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
 
     @property
@@ -171,7 +169,7 @@ class RandomCharsSecretSource(_BaseSecretSource):
     # Set by `InstallationConfig.__post_init__`, because the IC instance
     # does not exist yet when our `from_yaml` is called.
     _installation_config: config_installation.InstallationConfig = (
-        _no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
 
     @property
@@ -224,12 +222,12 @@ class SecretConfig:
     # Set by `InstallationConfig.__post_init__`, because the IC instance
     # does not exist yet when our `from_yaml` is called.
     _installation_config: config_installation.InstallationConfig = (
-        _no_repr_no_compare_none()
+        config_utils.no_repr_no_compare_none()
     )
 
     # Set by 'get_secret' below
     _resolved: str = None
-    _resolved_by: SecretSource = _no_repr_no_compare_none()
+    _resolved_by: SecretSource = config_utils.no_repr_no_compare_none()
 
     def __post_init__(self):
         if self.sources is None:

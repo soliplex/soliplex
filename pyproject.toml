@@ -130,6 +130,8 @@ omit = [
     # Generated revision scripts. The package's '__init__.py' and
     # 'env.py' are hand-written, and are held to the 100% bar.
     "src/soliplex/alembic_migrations/versions/*",
+    # Deprecated alias for 'soliplex.config.utils': remove after v0.96
+    "src/soliplex/config/_utils.py",
 ]
 
 [tool.coverage.report]
