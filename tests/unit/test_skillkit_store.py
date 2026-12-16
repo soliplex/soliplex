@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import io
+import logging
 import stat
 import zipfile
 from unittest import mock
@@ -12,6 +13,7 @@ from sqlalchemy import sql as sqla_sql
 from sqlalchemy.ext import asyncio as sqla_asyncio
 
 from soliplex import authz
+from soliplex import loggers
 from soliplex import skillkit_store
 from soliplex.authz import persistence as authz_persistence
 from soliplex.authz import schema as authz_schema
@@ -408,3 +410,191 @@ async def test_two_first_publishes_of_one_name(tmp_path):
             await racing
         assert await _owners(first) == {"demo": 1}
     await engine.dispose()
+
+
+# Version resolution for rooms.
+
+GRANT = "https://api.example.com/"
+
+
+def _publish_dir(root, version, network=(), name="demo"):
+    path = root / name / version
+    (path / "scripts").mkdir(parents=True)
+    lines = [f"  - {prefix}" for prefix in network]
+    (path / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: Demo {version}.\n"
+        f"version: {version}\nnetwork:\n" + "\n".join(lines) + "\n---\n",
+        encoding="utf-8",
+    )
+    (path / "scripts" / "tool.py").write_text(TOOL, encoding="utf-8")
+
+
+def _break(root, version):
+    (root / "demo" / version / "SKILL.md").write_text("broken")
+
+
+@pytest.mark.parametrize(
+    "pin, versions_kw, broken, allow, reason, selected, held_back, unreadable",
+    [
+        (None, {}, (), [GRANT], "skill_missing", None, [], []),
+        (
+            None,
+            {"1.0.0": [GRANT], "1.1.0": [GRANT]},
+            (),
+            [GRANT],
+            "selected",
+            "1.1.0",
+            [],
+            [],
+        ),
+        (
+            None,
+            {"1.0.0": [], "1.1.0": [GRANT], "1.2.0": ["https://other.com/"]},
+            ("1.3.0",),
+            [GRANT],
+            "selected",
+            "1.1.0",
+            ["1.2.0"],
+            ["1.3.0"],
+        ),
+        (
+            None,
+            {"1.0.0": [GRANT]},
+            ("1.1.0",),
+            [],
+            "none_granted",
+            None,
+            ["1.0.0"],
+            ["1.1.0"],
+        ),
+        (None, {}, ("1.0.0",), [GRANT], "none_readable", None, [], ["1.0.0"]),
+        (
+            "1.0.0",
+            {"1.0.0": [GRANT], "1.1.0": [GRANT]},
+            (),
+            [GRANT],
+            "selected",
+            "1.0.0",
+            [],
+            [],
+        ),
+        (
+            "2.0.0",
+            {"1.0.0": [GRANT]},
+            (),
+            [GRANT],
+            "pin_missing",
+            None,
+            [],
+            [],
+        ),
+        (
+            "1.0.0",
+            {},
+            ("1.0.0",),
+            [GRANT],
+            "pin_unreadable",
+            None,
+            [],
+            ["1.0.0"],
+        ),
+        (
+            "1.0.0",
+            {"1.0.0": [GRANT]},
+            (),
+            [],
+            "pin_not_granted",
+            None,
+            ["1.0.0"],
+            [],
+        ),
+    ],
+)
+def test_resolve(
+    tmp_path,
+    pin,
+    versions_kw,
+    broken,
+    allow,
+    reason,
+    selected,
+    held_back,
+    unreadable,
+):
+    for version, network in versions_kw.items():
+        _publish_dir(tmp_path, version, network)
+    for version in broken:
+        _publish_dir(tmp_path, version)
+        _break(tmp_path, version)
+
+    found = skillkit_store.resolve(tmp_path, "demo", pin, allow)
+
+    assert found.reason == reason
+    assert (found.skill and found.skill.version) == selected
+    assert found.held_back == held_back
+    assert found.unreadable == unreadable
+
+
+def test_resolve_caches_versions(tmp_path):
+    _publish_dir(tmp_path, "1.0.0", [GRANT])
+    first = skillkit_store.resolve(tmp_path, "demo", None, [GRANT])
+    _break(tmp_path, "1.0.0")
+
+    second = skillkit_store.resolve(tmp_path, "demo", None, [GRANT])
+
+    assert second.skill is first.skill
+
+
+def test_resolve_logs_unreadable_version(tmp_path, caplog):
+    _publish_dir(tmp_path, "1.0.0")
+    _break(tmp_path, "1.0.0")
+    caplog.set_level(logging.WARNING, logger=loggers.SKILLKIT_LOGGER_NAME)
+
+    skillkit_store.resolve(tmp_path, "demo", None, [GRANT])
+
+    [record] = caplog.records
+    assert record.msg == loggers.SKILLKIT_VERSION_UNREADABLE
+    assert record.skill_version == "1.0.0"
+    assert record.failures == ["SKILL.md: must start with '---' frontmatter"]
+
+
+def test_resolve_skips_version_on_os_error(tmp_path, caplog):
+    _publish_dir(tmp_path, "1.0.0", [GRANT])
+    _publish_dir(tmp_path, "1.1.0", [GRANT])
+    newest = skillkit_store.bundle_path(tmp_path, "demo", "1.1.0")
+    load_bundle = bundle.load_bundle
+
+    def refuse_newest(path):
+        if path == newest:
+            raise PermissionError(13, "Permission denied", str(path))
+        return load_bundle(path)
+
+    caplog.set_level(logging.WARNING, logger=loggers.SKILLKIT_LOGGER_NAME)
+
+    with mock.patch.object(bundle, "load_bundle", refuse_newest):
+        found = [
+            skillkit_store.resolve(tmp_path, "demo", None, [GRANT])
+            for _ in range(2)
+        ]
+    recovered = skillkit_store.resolve(tmp_path, "demo", None, [GRANT])
+
+    for resolution in found:
+        assert resolution.skill is not None
+        assert resolution.skill.version == "1.0.0"
+    assert found[0].unreadable == ["1.1.0"]
+    [record] = caplog.records
+    assert record.msg == loggers.SKILLKIT_VERSION_UNREADABLE
+    assert record.skill_version == "1.1.0"
+    assert "Permission denied" in record.failures[0]
+    assert recovered.skill is not None
+    assert recovered.skill.version == "1.1.0"
+
+
+def test_resolve_w_unreadable_skill_directory(tmp_path):
+    (tmp_path / "demo").write_text("not a directory", encoding="utf-8")
+
+    resolution = skillkit_store.resolve(tmp_path, "demo", None, [GRANT])
+
+    assert resolution == skillkit_store.Resolution(
+        None, "skill_unreadable", [], []
+    )

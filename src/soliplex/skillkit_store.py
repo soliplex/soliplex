@@ -8,8 +8,10 @@ from __future__ import annotations
 import asyncio
 import collections.abc
 import dataclasses
+import functools
 import hashlib
 import io
+import logging
 import os
 import pathlib
 import shutil
@@ -18,9 +20,13 @@ import tempfile
 import zipfile
 import zlib
 
+from soliplex import loggers
 from soliplex.skillkit import bundle
+from soliplex.skillkit import http
 from soliplex.skillkit import limits
 from soliplex.skillkit import runner
+
+_logger = logging.getLogger(loggers.SKILLKIT_LOGGER_NAME)
 
 Claim = collections.abc.Callable[[str, bool], collections.abc.Awaitable[None]]
 
@@ -59,6 +65,93 @@ def versions(root: pathlib.Path, name: str) -> list[str]:
 
 def bundle_path(root: pathlib.Path, name: str, version: str) -> pathlib.Path:
     return root / name / version
+
+
+@dataclasses.dataclass(frozen=True)
+class Resolution:
+    """The version of a skill chosen for a room, and the reason."""
+
+    skill: bundle.Bundle | None
+    reason: str
+    held_back: list[str]
+    unreadable: list[str]
+
+
+def _warn_unreadable(path: pathlib.Path, failures: list[str]) -> None:
+    _logger.warning(
+        loggers.SKILLKIT_VERSION_UNREADABLE,
+        extra={
+            "skill_name": path.parent.name,
+            "skill_version": path.name,
+            "failures": failures,
+        },
+    )
+
+
+# Published versions never change: a cached entry is never stale.
+# 'lru_cache' keeps no 'OSError', and each request tries that version again.
+@functools.lru_cache(maxsize=128)
+def _load(path: pathlib.Path) -> bundle.Bundle | list[str]:
+    """Return the bundle at 'path', or its failures, logged once."""
+    try:
+        return bundle.load_bundle(path)
+    except bundle.BundleError as exc:
+        _warn_unreadable(path, exc.failures)
+        return exc.failures
+
+
+_unreadable_logged: set[pathlib.Path] = set()
+
+
+def _load_or_failures(path: pathlib.Path) -> bundle.Bundle | list[str]:
+    try:
+        return _load(path)
+    except OSError as exc:
+        failures = [str(exc)]
+        if path not in _unreadable_logged:
+            _unreadable_logged.add(path)
+            _warn_unreadable(path, failures)
+        return failures
+
+
+def resolve(
+    root: pathlib.Path,
+    name: str,
+    pin: str | None,
+    network_allow: list[str],
+) -> Resolution:
+    """Pick the version of 'name' for a room granted 'network_allow'.
+
+    With 'pin', that version or none.  Without, the newest version whose
+    'network' fits inside 'network_allow'.
+    """
+    held_back: list[str] = []
+    unreadable: list[str] = []
+    try:
+        published = versions(root, name)
+    except OSError:
+        return Resolution(None, "skill_unreadable", held_back, unreadable)
+    if not published:
+        return Resolution(None, "skill_missing", held_back, unreadable)
+    if pin is not None:
+        if pin not in published:
+            return Resolution(None, "pin_missing", held_back, unreadable)
+        candidates = [pin]
+    else:
+        candidates = published[::-1]
+    for version in candidates:
+        loaded = _load_or_failures(bundle_path(root, name, version))
+        if isinstance(loaded, list):
+            unreadable.append(version)
+        elif not http.grant_covers(loaded.network, network_allow):
+            held_back.append(version)
+        else:
+            return Resolution(loaded, "selected", held_back, unreadable)
+    if pin is not None:
+        reason = "pin_unreadable" if unreadable else "pin_not_granted"
+    else:
+        reason = "none_granted" if held_back else "none_readable"
+    return Resolution(None, reason, held_back, unreadable)
 
 
 async def add(root: pathlib.Path, data: bytes, claim: Claim) -> Published:
@@ -162,3 +255,33 @@ def _extract_entries(archive: zipfile.ZipFile, target: pathlib.Path) -> None:
                             "unpacked",
                         )
                     output.write(chunk)
+
+
+_logged: set[tuple[pathlib.Path, str, str | None, str]] = set()
+
+
+def log_resolution(
+    root: pathlib.Path,
+    name: str,
+    pin: str | None,
+    resolution: Resolution,
+) -> None:
+    """Warn about held-back versions and a missing version, once each."""
+    for version in resolution.held_back:
+        if (root, name, version, "held_back") not in _logged:
+            _logged.add((root, name, version, "held_back"))
+            _logger.warning(
+                loggers.SKILLKIT_VERSION_HELD_BACK,
+                extra={"skill_name": name, "skill_version": version},
+            )
+    key = (root, name, pin, resolution.reason)
+    if resolution.skill is None and key not in _logged:
+        _logged.add(key)
+        _logger.warning(
+            loggers.SKILLKIT_NO_VERSION,
+            extra={
+                "skill_name": name,
+                "skill_version": pin,
+                "reason": resolution.reason,
+            },
+        )

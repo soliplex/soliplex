@@ -141,17 +141,20 @@ def _check_version(value: str) -> str:
     return value
 
 
+Name = typing.Annotated[str, pydantic.AfterValidator(_check_name)]
+Version = typing.Annotated[str, pydantic.AfterValidator(_check_version)]
+Prefix = typing.Annotated[str, pydantic.AfterValidator(parse_prefix)]
+
+
 class _Frontmatter(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(strict=True, extra="forbid")
 
-    name: typing.Annotated[str, pydantic.AfterValidator(_check_name)]
+    name: Name
     description: typing.Annotated[
         str, pydantic.Field(min_length=1, max_length=1024)
     ]
-    version: typing.Annotated[str, pydantic.AfterValidator(_check_version)]
-    network: list[
-        typing.Annotated[str, pydantic.AfterValidator(parse_prefix)]
-    ] = []
+    version: Version
+    network: list[Prefix] = []
 
 
 @dataclasses.dataclass(frozen=True)

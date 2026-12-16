@@ -169,6 +169,11 @@ STATS_GET_ROOMS_STATS = "get rooms stats"
 STATS_GET_ROOM_STATS = "get room stats"
 
 SOLIPLEX_AUDIT_LOGGER_NAME = "soliplex-audit"
+
+SKILLKIT_LOGGER_NAME = "soliplex.skillkit"
+SKILLKIT_VERSION_UNREADABLE = "skillkit skill version unreadable"
+SKILLKIT_VERSION_HELD_BACK = "skillkit skill version not in network_allow"
+SKILLKIT_NO_VERSION = "skillkit skill has no usable version"
 SOLIPLEX_AUDIT_LOGGER_SCOPE_EXTRA = "audit-scope"
 SOLIPLEX_AUDIT_LOGGER_OUTCOME_EXTRA = "outcome"
 
