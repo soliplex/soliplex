@@ -186,6 +186,29 @@ def test_format_execute_result_w_one_stream():
     assert "stderr" not in found
 
 
+@pytest.mark.parametrize("w_persistent", [False, True])
+@pytest.mark.parametrize(
+    "w_stream, w_data",
+    [("stdout", "%PDF-1.5\x00"), ("stderr", "\ufffd\ufffdx")],
+)
+def test_format_execute_result_binary_stream(w_stream, w_data, w_persistent):
+    text = "diagnostic: café \ufffd\n"
+    other = "stderr" if w_stream == "stdout" else "stdout"
+    result = _result(**{w_stream: w_data, other: text}, exit_code=1)
+
+    found = skills_bwrap_sandbox.format_execute_result(
+        result, persistent=w_persistent
+    )
+
+    assert found.startswith("Command failed (exit code 1):")
+    assert f"{w_stream}: binary output" in found
+    assert f"{len(w_data)} characters" in found
+    assert w_data not in found
+    assert f"{other}:\n{text}" in found
+    assert (SANDBOX_WORKDIR_PATH in found) is w_persistent
+    assert ("nothing written survives" in found) is not w_persistent
+
+
 def test_format_execute_result_wo_output():
     found = skills_bwrap_sandbox.format_execute_result(_result(exit_code=0))
 
