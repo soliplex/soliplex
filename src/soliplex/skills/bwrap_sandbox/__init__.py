@@ -47,6 +47,19 @@ def _plural(count: int, noun: str) -> str:
     return noun if count == 1 else f"{noun}s"
 
 
+def _format_stream(name: str, stream: str, *, persistent: bool) -> str:
+    if "\x00" not in stream and stream.count("\ufffd") * 2 <= len(stream):
+        return f"{name}:\n{stream}"
+
+    if persistent:
+        remedy = f"write it to a file under '{SANDBOX_WORKDIR_PATH}'"
+    else:
+        remedy = "print a text summary; nothing written survives the command"
+    count = len(stream)
+    unit = _plural(count, "character")
+    return f"{name}: binary output ({count} {unit}); {remedy}."
+
+
 def format_execute_result(
     result: bs_models.ExecuteResult,
     *,
@@ -76,7 +89,7 @@ def format_execute_result(
         )
 
     streams = [
-        f"{name}:\n{stream}"
+        _format_stream(name, stream, persistent=persistent)
         for name, stream in (
             ("stdout", result.stdout),
             ("stderr", result.stderr),
