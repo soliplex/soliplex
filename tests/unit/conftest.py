@@ -134,12 +134,14 @@ def audit_records():
     handler = logging.Handler()
     handler.emit = records.append
     logger = logging.getLogger(loggers.SOLIPLEX_AUDIT_LOGGER_NAME)
+    level = logger.level
     logger.setLevel(logging.DEBUG)
     logger.addHandler(handler)
     try:
         yield records
     finally:
         logger.removeHandler(handler)
+        logger.setLevel(level)
 
 
 @pytest.fixture(params=[0, 1, 2])

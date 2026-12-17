@@ -1,5 +1,8 @@
 import copy
 import importlib.metadata
+import logging
+import pathlib
+import shutil
 import types
 from unittest import mock
 
@@ -9,12 +12,19 @@ from bubble_sandbox import models as bs_models
 from bubble_sandbox import sandbox as bs_sandbox
 from haiku.rag import config as hr_config
 from haiku.rag.capabilities import rag as hr_rag
+from pydantic_ai import Agent
+from pydantic_ai.messages import ModelResponse
+from pydantic_ai.messages import TextPart
+from pydantic_ai.messages import ToolCallPart
+from pydantic_ai.models.function import FunctionModel
 
+from soliplex import loggers
 from soliplex.capabilities import filesystem as cap_fs
 from soliplex.config import agui as config_agui
 from soliplex.config import exceptions as config_exc
 from soliplex.config import rag as config_rag
 from soliplex.config import skills as config_skills
+from soliplex.skillkit import bundle as skillkit_bundle
 from soliplex.skills import bwrap_sandbox
 
 SKILL_NAME = "test-skill"
@@ -1172,3 +1182,348 @@ def test_bwrap_sandbox_config_w_room_limits(
     assert sandbox_config.max_output_chars == 99
     assert config.as_yaml["execution_timeout_seconds"] == 5.0
     assert config.as_yaml["max_output_chars"] == 99
+
+
+# kind: skillkit
+
+SKILLKIT_GRANT = "https://api.example.com/"
+
+
+SKILLKIT_TOOL = 'def main() -> int:\n    """Do."""\n    return 1\n'
+
+
+def _publish_skillkit(
+    root,
+    version,
+    network=(SKILLKIT_GRANT,),
+    *,
+    name="demo",
+    tool=SKILLKIT_TOOL,
+    resources=None,
+):
+    path = root / name / version
+    (path / "scripts").mkdir(parents=True)
+    prefixes = "".join(f"\n  - {prefix}" for prefix in network)
+    (path / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: Demo {version}.\n"
+        f"version: {version}\nnetwork:{prefixes or ' []'}\n---\n"
+        f"Instructions {version}.\n",
+        encoding="utf-8",
+    )
+    (path / "scripts" / "tool.py").write_text(tool, encoding="utf-8")
+    if resources is not None:
+        (path / "resources").mkdir()
+        for filename, text in resources.items():
+            (path / "resources" / filename).write_text(text, encoding="utf-8")
+
+
+def _skillkit_config(installation_config, temp_dir, **yaml):
+    installation_config.skillkit_path = temp_dir / "store"
+    return config_skills.SkillkitSkillConfig.from_yaml(
+        installation_config,
+        temp_dir / "room.yaml",
+        {"kind": "skillkit", "name": "demo", **yaml},
+    )
+
+
+def test_skillkit_registered_kind():
+    assert (
+        config_skills.SKILL_CONFIG_CLASSES_BY_KIND["skillkit"]
+        is config_skills.SkillkitSkillConfig
+    )
+
+
+def test_skillkit_config(installation_config, temp_dir):
+    _publish_skillkit(temp_dir / "store", "1.0.0")
+    config = _skillkit_config(
+        installation_config,
+        temp_dir,
+        network_allow=["HTTPS://API.example.com/"],
+    )
+
+    assert config.name == "demo"
+    assert config.version is None
+    assert config.network_allow == [SKILLKIT_GRANT]
+    assert config.source is config_skills.SkillKind.SKILLKIT
+    assert config.state_type is None
+    assert config.state_namespace is None
+    assert config.agui_feature_names == ()
+    assert config.extra_parameters == {}
+    assert config.description == "Demo 1.0.0."
+    capability = config.capability
+    assert capability.id == "demo"
+    assert capability.description == "Demo 1.0.0."
+    assert capability.defer_loading is True
+    assert capability.get_instructions() == "Instructions 1.0.0."
+
+
+def test_skillkit_config_resolves_each_time(installation_config, temp_dir):
+    _publish_skillkit(temp_dir / "store", "1.0.0")
+    config = _skillkit_config(
+        installation_config, temp_dir, network_allow=[SKILLKIT_GRANT]
+    )
+    first = config.capability
+
+    _publish_skillkit(temp_dir / "store", "1.1.0")
+
+    assert first.get_instructions() == "Instructions 1.0.0."
+    assert config.capability.get_instructions() == "Instructions 1.1.0."
+    assert config.description == "Demo 1.1.0."
+
+
+def test_skillkit_config_pin(installation_config, temp_dir):
+    _publish_skillkit(temp_dir / "store", "1.0.0")
+    _publish_skillkit(temp_dir / "store", "1.1.0")
+    config = _skillkit_config(
+        installation_config,
+        temp_dir,
+        version="1.0.0",
+        network_allow=[SKILLKIT_GRANT],
+    )
+
+    assert config.capability.get_instructions() == "Instructions 1.0.0."
+
+
+def test_skillkit_config_without_version(installation_config, temp_dir):
+    config = _skillkit_config(installation_config, temp_dir)
+
+    assert config.description == ""
+    assert config.capability.get_instructions() is None
+    assert config.capability.get_toolset() is None
+
+
+@pytest.mark.parametrize("w_yaml, exp", _defer_loading_states(True))
+def test_skillkit_config_defer_loading(
+    installation_config, temp_dir, w_yaml, exp
+):
+    config = _skillkit_config(installation_config, temp_dir, **w_yaml)
+
+    assert config.defer_loading is exp
+    assert config.capability.defer_loading is exp
+
+
+@pytest.mark.parametrize(
+    "w_yaml",
+    [
+        {},
+        {"version": "1.2.0", "network_allow": [SKILLKIT_GRANT]},
+        {"defer_loading": False},
+    ],
+)
+def test_skillkit_config_as_yaml_round_trips(
+    installation_config, temp_dir, w_yaml
+):
+    original = _skillkit_config(installation_config, temp_dir, **w_yaml)
+
+    reloaded = config_skills.SkillkitSkillConfig.from_yaml(
+        installation_config,
+        temp_dir / "room.yaml",
+        copy.deepcopy(original.as_yaml),
+    )
+
+    assert reloaded == original
+    assert original.as_yaml["kind"] == "skillkit"
+
+
+@pytest.mark.parametrize(
+    "w_yaml",
+    [
+        {"name": "Demo"},
+        {"version": "1.0"},
+        {"network_allow": ["http://api.example.com/"]},
+        {"network_allow": "https://api.example.com/"},
+        {"unknown": True},
+    ],
+)
+def test_skillkit_config_refuses_shape(installation_config, temp_dir, w_yaml):
+    with pytest.raises(config_exc.FromYamlException):
+        _skillkit_config(installation_config, temp_dir, **w_yaml)
+
+
+def test_skillkit_config_logs_once(installation_config, temp_dir, caplog):
+    _publish_skillkit(temp_dir / "store", "1.0.0")
+    _publish_skillkit(temp_dir / "store", "1.1.0", ["https://other.com/"])
+    config = _skillkit_config(
+        installation_config, temp_dir, network_allow=[SKILLKIT_GRANT]
+    )
+    caplog.set_level(logging.WARNING, logger=loggers.SKILLKIT_LOGGER_NAME)
+
+    capabilities = [config.capability, config.capability]
+
+    assert len(capabilities) == 2
+    [record] = caplog.records
+    assert record.msg == loggers.SKILLKIT_VERSION_HELD_BACK
+    assert record.skill_version == "1.1.0"
+
+
+def test_skillkit_config_logs_no_version_once(
+    installation_config, temp_dir, caplog
+):
+    _publish_skillkit(temp_dir / "store", "1.0.0", ["https://other.com/"])
+    config = _skillkit_config(installation_config, temp_dir)
+    caplog.set_level(logging.WARNING, logger=loggers.SKILLKIT_LOGGER_NAME)
+
+    capabilities = [config.capability, config.capability]
+
+    assert [capability.skill for capability in capabilities] == [None, None]
+    assert [record.msg for record in caplog.records] == [
+        loggers.SKILLKIT_VERSION_HELD_BACK,
+        loggers.SKILLKIT_NO_VERSION,
+    ]
+    assert caplog.records[1].reason == "none_granted"
+
+
+def test_skillkit_config_logs_each_missing_pin(
+    installation_config, temp_dir, caplog
+):
+    _publish_skillkit(temp_dir / "store", "1.5.0")
+    configs = [
+        _skillkit_config(installation_config, temp_dir, version=pin)
+        for pin in ("1.0.0", "2.0.0")
+    ]
+    caplog.set_level(logging.WARNING, logger=loggers.SKILLKIT_LOGGER_NAME)
+
+    capabilities = [config.capability for config in configs]
+
+    assert [capability.skill for capability in capabilities] == [None, None]
+    assert [
+        (record.reason, record.skill_version) for record in caplog.records
+    ] == [("pin_missing", "1.0.0"), ("pin_missing", "2.0.0")]
+
+
+def _scripted_model(calls):
+    """A model making 'calls' in order, then answering 'done'."""
+    requests = []
+
+    def model_function(messages, info):
+        requests.append((messages, info))
+        if calls:
+            return ModelResponse(parts=[ToolCallPart(*calls.pop(0))])
+        return ModelResponse(parts=[TextPart("done")])
+
+    return FunctionModel(model_function), requests
+
+
+def _room_skillkit(
+    installation_config, temp_dir, names, network_allow=(SKILLKIT_GRANT,)
+):
+    installation_config.skillkit_path = temp_dir / "store"
+    return config_skills.RoomSkillsConfig.from_yaml(
+        installation_config,
+        temp_dir / "room.yaml",
+        {
+            "skill_configs": [
+                {
+                    "kind": "skillkit",
+                    "name": name,
+                    "network_allow": list(network_allow),
+                }
+                for name in names
+            ],
+        },
+    )
+
+
+SKILLKIT_EXAMPLE = (
+    pathlib.Path(__file__).parents[3]
+    / "skillkit"
+    / "examples"
+    / "aviation-weather"
+)
+
+
+@pytest.mark.anyio
+async def test_room_runs_aviation_weather(installation_config, temp_dir):
+    example = skillkit_bundle.load_bundle(SKILLKIT_EXAMPLE)
+    shutil.copytree(
+        SKILLKIT_EXAMPLE,
+        temp_dir / "store" / example.name / example.version,
+    )
+    config = _room_skillkit(
+        installation_config, temp_dir, [example.name], example.network
+    )
+    model, requests = _scripted_model(
+        [
+            ("load_capability", {"id": "aviation-weather"}),
+            ("aviation_weather_metar", {"stations": []}),
+        ]
+    )
+
+    result = await Agent(model, capabilities=config.capabilities).run(
+        "Weather at nowhere"
+    )
+
+    assert result.output == "done"
+    assert "give 1 to 10 station codes" in str(requests[-1][0])
+
+
+@pytest.mark.anyio
+async def test_room_w_two_skillkit_skills(installation_config, temp_dir):
+    for name in ("alpha", "beta"):
+        _publish_skillkit(
+            temp_dir / "store",
+            "1.0.0",
+            name=name,
+            resources={"notes.md": f"Notes of {name}."},
+        )
+    config = _room_skillkit(installation_config, temp_dir, ["alpha", "beta"])
+    model, requests = _scripted_model(
+        [
+            ("load_capability", {"id": "alpha"}),
+            ("load_capability", {"id": "beta"}),
+            ("alpha_read_resource", {"path": "resources/notes.md"}),
+            ("beta_read_resource", {"path": "resources/notes.md"}),
+        ]
+    )
+
+    result = await Agent(model, capabilities=config.capabilities).run("Go")
+
+    assert result.output == "done"
+    messages, info = requests[-1]
+    assert {tool.name for tool in info.function_tools} >= {
+        "alpha_tool",
+        "alpha_read_resource",
+        "beta_tool",
+        "beta_read_resource",
+    }
+    assert "Notes of alpha." in str(messages)
+    assert "Notes of beta." in str(messages)
+
+
+@pytest.mark.anyio
+async def test_room_skillkit_version_published_between_turns(
+    installation_config, temp_dir
+):
+    _publish_skillkit(temp_dir / "store", "1.0.0")
+    config = _room_skillkit(installation_config, temp_dir, ["demo"])
+    model, requests = _scripted_model(
+        [
+            ("load_capability", {"id": "demo"}),
+            ("demo_tool", {}),
+        ]
+    )
+    first = await Agent(model, capabilities=config.capabilities).run("Go")
+
+    _publish_skillkit(
+        temp_dir / "store",
+        "1.1.0",
+        tool='def main(n: int) -> int:\n    """Echo."""\n    return n\n',
+    )
+    model, requests = _scripted_model([("demo_tool", {"n": 5})])
+    second = await Agent(model, capabilities=config.capabilities).run(
+        "Again", message_history=first.all_messages()
+    )
+
+    assert second.output == "done"
+    messages, info = requests[0]
+    [tool] = [tool for tool in info.function_tools if tool.name == "demo_tool"]
+    assert tool.parameters_json_schema["required"] == ["n"]
+    contexts = [
+        part.content
+        for message in messages
+        for part in message.parts
+        if 'id="capability:demo"' in str(getattr(part, "content", ""))
+    ]
+    assert "Instructions 1.0.0." in contexts[0]
+    assert "Instructions 1.1.0." in contexts[-1]
+    assert requests[-1][0][-1].parts[0].content == 5

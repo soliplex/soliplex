@@ -16,8 +16,11 @@ from haiku.rag.capabilities import policy as hr_policy
 from haiku.rag.capabilities import rag as hr_rag
 from pydantic_ai import capabilities as ai_capabilities
 
+from soliplex import skillkit_store
 from soliplex.capabilities import filesystem as cap_fs
+from soliplex.capabilities import skillkit as cap_skillkit
 from soliplex.config import agui as config_agui
+from soliplex.skillkit import bundle as skillkit_bundle
 from soliplex.skills import bwrap_sandbox
 
 from . import exceptions as config_exc
@@ -89,6 +92,7 @@ class SkillKind(enum.StrEnum):
     FILESYSTEM = "filesystem"
     NATIVE = "native"
     ENTRYPOINT = "entrypoint"
+    SKILLKIT = "skillkit"
 
 
 CAPABILITY_ENTRY_POINT_GROUP = "soliplex.capabilities"
@@ -593,6 +597,104 @@ class EntrypointCapabilityConfig:
         return dict(self.params)
 
 
+class _SkillkitShape(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(strict=True, extra="forbid")
+
+    name: skillkit_bundle.Name
+    version: skillkit_bundle.Version | None = None
+    network_allow: list[skillkit_bundle.Prefix] = []
+    defer_loading: bool = True
+
+
+@dataclasses.dataclass(kw_only=True)
+class SkillkitSkillConfig:
+    """A skill published to the installation's skillkit store.
+
+    Each request uses the newest published version whose 'network' fits
+    inside 'network_allow', or the pinned 'version'.
+    """
+
+    kind: typing.ClassVar[str] = "skillkit"
+    source: typing.ClassVar[SkillKind] = SkillKind.SKILLKIT
+    state_type: typing.ClassVar[None] = None
+    state_namespace: typing.ClassVar[None] = None
+    agui_feature_names: typing.ClassVar[tuple[str, ...]] = ()
+
+    _installation_config: config_installation.InstallationConfig = (
+        config_utils.no_repr_no_compare_none()
+    )
+    _config_path: pathlib.Path | None = None
+
+    name: str
+    version: str | None = None
+    network_allow: list[str] = config_utils.default_list_field()
+    defer_loading: bool = True
+
+    @classmethod
+    def from_yaml(
+        cls,
+        installation_config: config_installation.InstallationConfig,
+        config_path: pathlib.Path,
+        config_dict: dict,
+    ):
+        params = {key: value for key, value in config_dict.items()}
+        params.pop("kind", None)
+        try:
+            shape = _SkillkitShape.model_validate(params)
+        except pydantic.ValidationError as exc:
+            raise config_exc.FromYamlException(
+                config_path,
+                "skillkit",
+                config_dict,
+            ) from exc
+        return cls(
+            **shape.model_dump(),
+            _installation_config=installation_config,
+            _config_path=config_path,
+        )
+
+    def _resolve(self) -> skillkit_store.Resolution:
+        root = self._installation_config.skillkit_path
+        resolution = skillkit_store.resolve(
+            root, self.name, self.version, self.network_allow
+        )
+        skillkit_store.log_resolution(
+            root, self.name, self.version, resolution
+        )
+        return resolution
+
+    @property
+    def capability(self) -> cap_skillkit.SkillkitCapability:
+        skill = self._resolve().skill
+        return cap_skillkit.SkillkitCapability(
+            id=self.name,
+            description="" if skill is None else skill.description,
+            defer_loading=self.defer_loading,
+            skill=skill,
+        )
+
+    @property
+    def description(self) -> str:
+        skill = self._resolve().skill
+        return "" if skill is None else skill.description
+
+    @property
+    def extra_parameters(self) -> dict[str, typing.Any]:
+        return {}
+
+    @property
+    def as_yaml(self) -> dict:
+        result = {
+            "kind": self.kind,
+            "name": self.name,
+            "network_allow": list(self.network_allow),
+            "defer_loading": self.defer_loading,
+        }
+        if self.version is not None:
+            result["version"] = self.version
+        return result
+
+
 for feature_name, model in (
     (hr_rag.STATE_NAMESPACE, hr_rag.RAGState),
     (hr_policy.STATE_NAMESPACE, hr_policy.CitationPolicyState),
@@ -612,6 +714,7 @@ SKILL_CONFIG_CLASSES_BY_KIND = {
         HR_CitationPolicy_SkillConfig,
         BwrapSandboxSkillConfig,
         EntrypointCapabilityConfig,
+        SkillkitSkillConfig,
     ]
 }
 # Compatibility for existing installations (no deprecation).
@@ -622,6 +725,7 @@ SkillConfigTypes = (
     | HR_RAG_SkillConfig
     | BwrapSandboxSkillConfig
     | EntrypointCapabilityConfig
+    | SkillkitSkillConfig
 )
 SkillConfigMap = dict[str, SkillConfigTypes]
 

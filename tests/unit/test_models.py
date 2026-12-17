@@ -517,6 +517,22 @@ def test_skill_from_config_w_bwssc(bwrap_sandbox_skill_config):
     assert found.extra_parameters == {"environment": "bare"}
 
 
+def test_skill_from_config_w_skillkit(temp_dir):
+    skill_config = config_skills.SkillkitSkillConfig(
+        name="demo",
+        _installation_config=mock.Mock(skillkit_path=temp_dir),
+    )
+
+    found = models.Skill.from_config(skill_config)
+
+    assert found.source == config_skills.SkillKind.SKILLKIT
+    assert found.name == "demo"
+    assert found.description == ""
+    assert found.state_type_schema is None
+    assert found.state_namespace is None
+    assert found.extra_parameters == {}
+
+
 def test_skill_from_config_without_extra_parameters():
     skill_config = mock.Mock()
     skill_config.source = config_skills.SkillKind.FILESYSTEM

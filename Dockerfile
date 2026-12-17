@@ -3,14 +3,15 @@
 # Release images, published to 'ghcr.io/soliplex/<target>' by
 # '.github/workflows/image.yaml' (#1439).  See 'docs/docker.md'.
 #
-# Each target installs the release's own wheel, which the build context
-# must provide in 'dist/' alongside two files exported from 'uv.lock':
+# Each target installs the release's own 'soliplex' and 'soliplex-skillkit'
+# wheels, which the build context must provide in 'dist/' alongside two
+# files exported from 'uv.lock':
 #
-#   uv build --wheel
+#   uv build --all-packages --wheel
 #   uv export --frozen --no-dev --extra postgres --group tui \
-#       --no-emit-project --no-hashes -o dist/constraints.txt
+#       --no-emit-workspace --no-hashes -o dist/constraints.txt
 #   uv export --frozen --only-group tui \
-#       --no-emit-project --no-hashes -o dist/tui.txt
+#       --no-emit-workspace --no-hashes -o dist/tui.txt
 #
 # Every install is constrained to the locked versions, so the images carry
 # the dependency set CI tested.  'uv' is mounted for each install, never
@@ -21,7 +22,7 @@ ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.12.18
 
 FROM ${UV_IMAGE} AS uv
 
-# ---------- soliplex: the wheel, without extras or groups ----------
+# ---------- soliplex: the wheels, without extras or groups ----------
 FROM ${PYTHON_IMAGE} AS soliplex
 
 ENV VIRTUAL_ENV=/app/.venv \
@@ -37,7 +38,8 @@ RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
     uv venv --python /usr/local/bin/python3 /app/.venv && \
     uv pip install \
       --constraint /tmp/dist/constraints.txt \
-      /tmp/dist/soliplex-*-py3-none-any.whl
+      /tmp/dist/soliplex-*-py3-none-any.whl \
+      /tmp/dist/soliplex_skillkit-*-py3-none-any.whl
 
 CMD ["soliplex-cli", "--help"]
 

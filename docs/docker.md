@@ -96,18 +96,18 @@ Pick the tag for the updates you want:
 
 ## Building the images locally
 
-The `Dockerfile` installs a wheel, not the checkout. From a checkout, build
-the wheel and export the locked requirements into `dist/` first, then
-build a target and smoke-test it:
+The `Dockerfile` installs the `soliplex` and `soliplex-skillkit` wheels,
+not the checkout. From a checkout, build the wheels and export the locked
+requirements into `dist/` first, then build a target and smoke-test it:
 
 ```bash
-uv build --wheel
+uv build --all-packages --wheel
 uv export --frozen --no-dev --extra postgres --group tui \
-    --no-emit-project --no-hashes -o dist/constraints.txt
+    --no-emit-workspace --no-hashes -o dist/constraints.txt
 uv export --frozen --only-group tui \
-    --no-emit-project --no-hashes -o dist/tui.txt
+    --no-emit-workspace --no-hashes -o dist/tui.txt
 docker build --target soliplex-postgres -t soliplex-postgres:local .
 scripts/smoke_image.sh soliplex-postgres soliplex-postgres:local
 ```
 
-Leave only one wheel in `dist/`.
+Leave only one wheel of each package in `dist/`.

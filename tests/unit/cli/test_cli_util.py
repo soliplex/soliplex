@@ -426,6 +426,21 @@ async def test__admin_user_policy(_configure_logging, write_installation):
 
 @pytest.mark.anyio
 @mock.patch("soliplex.cli.cli_util._configure_cli_logging")
+async def test__skill_author_policy(_configure_logging, write_installation):
+    the_installation = _installation_at(write_installation)
+    json_path = authz.token_field_json_path("email", "alice@example.com")
+
+    async with cli_util._skill_author_policy(
+        the_installation, "test-command"
+    ) as policy:
+        await policy.add_skill_author_discriminator(json_path)
+        found = await policy.list_skill_author_discriminators()
+
+    assert found == [json_path]
+
+
+@pytest.mark.anyio
+@mock.patch("soliplex.cli.cli_util._configure_cli_logging")
 async def test__room_authz_policy(_configure_logging, write_installation):
     the_installation = _installation_at(write_installation)
 
@@ -572,6 +587,24 @@ def test__resolve_json_path_invalid_raises(the_console):
     assert bogus in printed
 
 
+@pytest.mark.parametrize("w_json_path", ["$", "$.foo"])
+@mock.patch("soliplex.cli.cli_util.the_console")
+def test__refuse_null_match_raises(the_console, w_json_path):
+    with pytest.raises(typer.Exit) as excinfo:
+        cli_util._refuse_null_match(w_json_path)
+
+    assert excinfo.value.args == (1,)
+    the_console.rule.assert_called_once_with("Invalid JSONPath")
+    the_console.print.assert_called_once_with(
+        str(authz.JSONPathMatchesNull(w_json_path))
+    )
+
+
+@pytest.mark.parametrize("w_json_path", [None, '$[?$.role == "admin"]'])
+def test__refuse_null_match_passes(w_json_path):
+    cli_util._refuse_null_match(w_json_path)
+
+
 def test__resolve_json_path_allow_invalid_skips_validation():
     bogus = "$[?stale_filter_func($.email)]"
 
@@ -614,3 +647,114 @@ def test__resolve_json_path_w_meta_config_filter_function(
     )
 
     assert found is json_path
+
+
+@pytest.mark.parametrize(
+    "w_email, w_pref, w_jp",
+    [
+        # Exactly one set: each branch in turn.
+        ("alice@example.com", None, None),
+        (None, "bob", None),
+        (None, None, '$[?$.role == "admin"]'),
+    ],
+)
+@mock.patch("soliplex.cli.cli_util.the_console")
+def test__check_user_discriminator_accepts_one(
+    the_console, w_email, w_pref, w_jp
+):
+    cli_util._check_user_discriminator(w_email, w_pref, w_jp)
+
+    the_console.rule.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "w_email, w_pref, w_jp",
+    [
+        # Nothing selected.
+        (None, None, None),
+        # More than one selected.
+        ("alice@example.com", None, '$[?$.role == "admin"]'),
+        ("alice@example.com", "bob", None),
+        ("alice@example.com", "bob", '$[?$.role == "admin"]'),
+    ],
+)
+@mock.patch("soliplex.cli.cli_util.the_console")
+def test__check_user_discriminator_rejects_other_arities(
+    the_console, w_email, w_pref, w_jp
+):
+    with pytest.raises(typer.Exit) as excinfo:
+        cli_util._check_user_discriminator(w_email, w_pref, w_jp)
+
+    (return_code,) = excinfo.value.args
+    assert return_code == 1
+    the_console.rule.assert_called_once_with(
+        "Exactly one discriminator required",
+    )
+
+
+@mock.patch("soliplex.cli.cli_util.get_installation")
+def test__check_discriminator_args(get_installation):
+    the_installation = get_installation.return_value
+
+    found = cli_util._check_discriminator_args(
+        mock.sentinel.installation_path,
+        "alice@example.com",
+        None,
+        None,
+    )
+
+    assert found == (
+        the_installation,
+        '$[?$.email == "alice@example.com"]',
+    )
+
+    get_installation.assert_called_once_with(mock.sentinel.installation_path)
+
+
+@mock.patch("soliplex.cli.cli_util.get_installation")
+def test__check_discriminator_args_allow_invalid_json_path(get_installation):
+    the_installation = get_installation.return_value
+
+    bogus = "$[?stale_filter_func($.email)]"
+
+    found = cli_util._check_discriminator_args(
+        mock.sentinel.installation_path,
+        None,
+        None,
+        bogus,
+        allow_invalid_json_path=True,
+    )
+
+    assert found == (the_installation, bogus)
+
+
+@pytest.mark.parametrize(
+    "w_json_path, exp_describe, exp_display",
+    [
+        # Email-shaped query: email descriptor, email display.
+        (
+            authz.token_field_json_path("email", "alice@example.com"),
+            "email=alice@example.com",
+            "alice@example.com",
+        ),
+        # preferred_username-shaped: field descriptor, raw query display.
+        (
+            authz.token_field_json_path("preferred_username", "bob"),
+            "preferred_username=bob",
+            authz.token_field_json_path("preferred_username", "bob"),
+        ),
+        # Other token-field query: field descriptor, raw query display.
+        (
+            '$[?$.role == "admin"]',
+            "role=admin",
+            '$[?$.role == "admin"]',
+        ),
+        # Non-token-field query: raw query for both.
+        ("$.weird[*]", "json_path=$.weird[*]", "$.weird[*]"),
+    ],
+)
+def test__describe_and_display_discriminator(
+    w_json_path, exp_describe, exp_display
+):
+    assert cli_util._describe_discriminator(w_json_path) == exp_describe
+    assert cli_util._discriminator_display(w_json_path) == exp_display

@@ -304,6 +304,23 @@ skill_configs:
 With this configuration, discovered skills other than `bare-bones` cannot
 be referenced by other parts of the configuration, such as rooms.
 
+## Skillkit Store
+
+The `skillkit_path` entry names the directory holding published
+[skillkit skill](skills.md#skillkit) versions, at
+`<skillkit_path>/<name>/<version>/`. The first publish creates it.
+Non-absolute paths are evaluated relative to the installation directory.
+
+The default is:
+
+```yaml
+skillkit_path: "./skillkit"
+```
+
+The server never changes or deletes a published version. Every server
+process must see the same directory, so several hosts need a shared
+volume.
+
 ## Sandbox Configuration
 
 The `sandbox_config` stanza configures the bubblewrap sandbox that backs the

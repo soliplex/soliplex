@@ -7,12 +7,15 @@ from haiku.rag.capabilities import policy as hr_caps_policy
 from haiku.rag.capabilities import rag as hr_caps_rag
 from haiku.rag.config import models as hr_models
 from pydantic_ai import capabilities as ai_caps
+from pydantic_ai import messages as ai_messages
 from pydantic_ai import tools as ai_tools
 from pydantic_ai import toolsets as ai_toolsets
+from pydantic_ai.models import function as ai_function
 
 from soliplex import agents
 from soliplex import mcp_client
 from soliplex import tools
+from soliplex.capabilities import skillkit as cap_skillkit
 from soliplex.config import agents as config_agents
 from soliplex.config import installation as config_installation
 from soliplex.config import tools as config_tools
@@ -177,6 +180,41 @@ def test_make_mcp_client_toolset(
         interpolated, exp_interpolated, strict=True
     ):
         assert found_call == exp_call
+
+
+@pytest.mark.anyio
+@mock.patch("soliplex.config.agents.get_model_from_config")
+async def test_get_default_agent_from_configs_w_skillkit_without_version(
+    gmfc,
+):
+    gmfc.return_value = ai_function.FunctionModel(
+        lambda messages, info: ai_messages.ModelResponse(
+            parts=[ai_messages.TextPart(str(info.function_tools))]
+        )
+    )
+    capability = cap_skillkit.SkillkitCapability(id="demo", defer_loading=True)
+    agent_config = mock.create_autospec(
+        config_agents.AgentConfig,
+        kind="default",
+        model_settings=None,
+        retries=3,
+        multimodal=False,
+        capabilities=[],
+    )
+    agent_config.get_system_prompt.return_value = SYSTEM_PROMPT
+
+    agent = agents.get_default_agent_from_configs(
+        agent_config=agent_config,
+        tool_configs={},
+        mcp_client_toolset_configs={},
+        capability_config=mock.Mock(
+            capabilities=[capability], rag_db_paths={}
+        ),
+    )
+    result = await agent.run("Hello")
+
+    assert capability.defer_loading is False
+    assert result.output == "[]"
 
 
 @pytest.mark.parametrize("w_capabilities", [False, True])

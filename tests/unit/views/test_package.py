@@ -240,6 +240,32 @@ async def test_get_the_logger(the_installation, w_claims, w_claims_map):
 
 
 @pytest.mark.anyio
+@mock.patch("soliplex.authz.persistence.SkillAuthorPolicy")
+async def test_get_the_skill_author_policy(sap_klass, fake_async_session):
+    engine = object()
+    request = fastapi.Request(scope={"type": "http"})
+    request.state.authorization_engine = engine
+
+    with mock.patch(
+        "sqlalchemy.ext.asyncio.AsyncSession",
+        new=fake_async_session.cls,
+    ):
+        policies = [
+            policy
+            async for policy in views.get_the_skill_author_policy(
+                request, THE_USER_CLAIMS
+            )
+        ]
+
+    assert policies == [sap_klass.return_value]
+    sap_klass.assert_called_once_with(
+        fake_async_session.session,
+        THE_USER_CLAIMS,
+    )
+    fake_async_session.cls.assert_called_once_with(bind=engine)
+
+
+@pytest.mark.anyio
 @mock.patch("soliplex.authz.persistence.AdminUserPolicy")
 async def test_get_the_admin_user_policy(ap_klass, fake_async_session):
     engine = object()

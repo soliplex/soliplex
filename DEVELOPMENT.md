@@ -66,6 +66,9 @@ subcommand and option.
   model pulls, ...)
 - `soliplex-tui` -- terminal UI client
 - `soliplex-tui-serve` -- TUI server
+- `skillkit` -- the skill authors' CLI, from `soliplex-skillkit`
+  (`check`, `run`, `build`, `login`, `publish`), described in
+  [docs/skillkit.md](docs/skillkit.md)
 
 ## Repository structure
 
@@ -84,6 +87,8 @@ for the full layout). The non-obvious ones:
   state management
 - `main.py` -- FastAPI app factory (`create_app`)
 - `tests/unit/` -- unit tests; mirrors `src/soliplex/`
+- `skillkit/` -- the `soliplex-skillkit` package (uv workspace member),
+  with its unit tests in `skillkit/tests/`
 - `tests/functional/` -- tests requiring an LLM (skipped by default)
 - `example/` -- sample configs (rooms, completions, oidc, quizzes, skills)
 - `schemas/` -- AG-UI feature JSON schemas
@@ -186,12 +191,15 @@ The configured hooks (see `.pre-commit-config.yaml`) enforce:
 ## Testing
 
 - Unit tests live in `tests/unit/`, mirroring the `src/soliplex/`
-  structure.
+  structure, and in `skillkit/tests/` for the `soliplex-skillkit`
+  package. Both are in `testpaths`, so `uv run pytest` runs them
+  together.
 - 100% branch coverage is enforced via pytest-cov
-  (`--cov-fail-under=100`). Coverage is measured over four targets (see
+  (`--cov-fail-under=100`). Coverage is measured over six targets (see
   `addopts` in `pyproject.toml`): `src/soliplex`, `tests/unit`, `scripts`,
-  and `skills/soliplex-docs/scripts` -- the test suite and the helper
-  scripts are held to the same 100% bar as `src/`.
+  `skills/soliplex-docs/scripts`, `skillkit/src/soliplex/skillkit` and
+  `skillkit/tests` -- the test suites and the helper scripts are held to
+  the same 100% bar as `src/`.
 - Those targets are spelled as *paths* rather than importable names, and
   need to stay that way. `soliplex` is a namespace package (there is no
   `src/soliplex/__init__.py`), and coverage cannot enumerate a namespace
@@ -274,8 +282,8 @@ one.
 ### Running the unit tests off Linux
 
 Linux is the supported platform, and the whole unit suite runs there. It
-also runs green on Windows and macOS, with two modules skipped: the ones
-covering the bubblewrap sandbox. `bwrap` is Linux-only, and so is
+also runs green on Windows and macOS, with some modules skipped, chiefly
+the two covering the bubblewrap sandbox. `bwrap` is Linux-only, and so is
 everything its tests build to exercise it -- an `O_NOFOLLOW` open, a
 FIFO, a symlink, `PosixPath.resolve` rejecting an embedded NUL -- so
 there is nothing left for them to assert on a host without it.
@@ -284,18 +292,20 @@ there is nothing left for them to assert on a host without it.
 sandbox -- `test_bwrap_sandbox.py` under `tests/unit/skills/`, and
 `test_sandbox_workdirs.py` under `tests/unit/views/` -- each set
 `pytestmark = _platform.requires_posix_sandbox`, which skips the module
-where `os.name` is not `"posix"`.
+where `os.name` is not `"posix"`. Test modules needing another POSIX
+primitive (`0o600` file modes, symlinks, `pgrep`) skip whole the same
+way, each with its own `requires_posix_*` marker.
 
 Those skips leave the code they cover unmeasured, which would make the
 100% gate unmeetable. Rather than relax the gate, `tests/conftest.py`
 narrows what it is measured against: a `pytest_configure` hook adds
-`POSIX_ONLY_COVERAGE_OMIT` -- the two skipped test modules, and
+`POSIX_ONLY_COVERAGE_OMIT` -- the skipped test modules, and
 `soliplex.skills.bwrap_sandbox` and `soliplex.views.sandbox_workdirs`
 with them -- to the coverage report's `omit`, and warns (an
 `UnsupportedPlatformWarning`, listed in pytest's warnings summary) that
 it has. Everything else is still held to 100%, so a Windows or macOS run
-does catch a coverage regression; only the sandbox needs re-checking on
-Linux.
+does catch a coverage regression. Only those modules need re-checking
+on Linux.
 
 Two notes on the hook, for anyone changing it. It omits at *report*
 time, not run time: measurement has already started by the time
@@ -614,6 +624,12 @@ configurations are in [example/](example/).
 
 ## Releasing `soliplex` to PyPI
 
+`soliplex` and `soliplex-skillkit` (the uv workspace member in
+`skillkit/`) release together, with one version and one tag. `soliplex`
+pins `soliplex-skillkit == <its own version>`, and
+`tests/unit/test_release_versions.py` fails when the two versions or the
+pin disagree.
+
 Soliplex distributions get pushed to [PyPI](https://pypi.org) via a GitHub
 workflow action, defined in `.github/workflows/pypi.yaml`. This workflow
 is triggered by publishing a GitHub release, typically from a pre-existing
@@ -621,7 +637,7 @@ signed tag.
 
 Once the upload succeeds, the same workflow calls
 `.github/workflows/image.yaml`, which builds the `soliplex`,
-`soliplex-postgres` and `soliplex-tui` container images from the wheel
+`soliplex-postgres` and `soliplex-tui` container images from the wheels
 just uploaded, smoke-tests each with `scripts/smoke_image.sh`, and pushes
 them to `ghcr.io` (see [docs/docker.md](docs/docker.md)). It tags them from
 the project version via `scripts/image_tags.py`. Moving `latest` happens
@@ -629,9 +645,9 @@ only when no released `v*` tag names a higher version.
 
 `image.yaml` can also be run by hand (`workflow_dispatch`) from the
 release tag, for instance after a failed image build: it then fetches that
-version's wheel from PyPI, and does not touch PyPI otherwise. With
+version's wheels from PyPI, and does not touch PyPI otherwise. With
 `dry-run` checked, a manual run on any branch instead builds that branch's
-wheel and smoke-tests the amd64 images, pushing nothing: use it to try a
+wheels and smoke-tests the amd64 images, pushing nothing: use it to try a
 `Dockerfile` change before release day. The workflow deliberately does not
 run on pull requests, as the image builds take far too long to gate one.
 
@@ -668,17 +684,20 @@ Minor releases typically indicate new features (a la <https://semver.org>).
    ```
 
 3. The developer then prepares the new release, editing the version
-   in `pyproject.toml` (no `v` prefix, e.g. `version = "0.47"`)
-   and then synchronizing the `uv` lock file:
+   (no `v` prefix, e.g. `0.47`) in three places: `version` in
+   `pyproject.toml`, its `soliplex-skillkit == 0.47` pin, and `version`
+   in `skillkit/pyproject.toml`. Then they synchronize the `uv` lock
+   file:
 
    ```bash
    uv sync --all-groups
    ```
 
-   and committing the release prep changes:
+   and commit the release prep changes:
 
    ```bash
-   git commit pyproject.toml uv.lock -m "chore: prep 'v0.47' release"
+   git commit pyproject.toml skillkit/pyproject.toml uv.lock \
+       -m "chore: prep 'v0.47' release"
    ```
 
 4. The developer then creates a signed tag using the changelog created
@@ -741,9 +760,13 @@ Patch releases typically indicate bug fixes (a la <https://semver.org>).
 
    ```bash
    cd ../soliplex-v0.47.x
-   "$EDITOR" pyproject.toml  # 'version = "0.47.<patch#>"'
+   # 'version' and the 'soliplex-skillkit' pin: '0.47.<patch#>'
+   "$EDITOR" pyproject.toml
+   # 'version': '0.47.<patch#>'
+   "$EDITOR" skillkit/pyproject.toml
    uv sync --all-groups
-   git commit pyproject.toml uv.lock -m "chore: prep 'v0.47.<patch#>' release"
+   git commit pyproject.toml skillkit/pyproject.toml uv.lock \
+       -m "chore: prep 'v0.47.<patch#>' release"
    git tag -s -F ../soliplex-v0.47.<patch#>.txt v0.47.<patch#>
    ```
 

@@ -2627,6 +2627,7 @@ AS_YAML_ONLY_ROOM_PATHS = ["/path/to/rooms", "./other/rooms"]
 AS_YAML_ONLY_COMPLETION_PATH = "/path/to/completions"
 AS_YAML_ONLY_QUIZZES_PATH = "./other/quizzes"
 AS_YAML_ONLY_SKILLS_PATH = "./other/skills"
+AS_YAML_ONLY_SKILLKIT_PATH = "./other/skillkit"
 AS_YAML_ONLY_ARO_GROUP_NAME = "test-group"
 AS_YAML_ONLY_ARO_ROUTER_NAME = "my.package.router"
 AS_YAML_ONLY_ARO_PREFIX = "/prefix"
@@ -2662,6 +2663,7 @@ def _as_yaml_only_base_stanzas():
         "completion_paths": [pathlib.Path(AS_YAML_ONLY_COMPLETION_PATH)],
         "quizzes_paths": [pathlib.Path(AS_YAML_ONLY_QUIZZES_PATH)],
         "filesystem_skills_paths": [pathlib.Path(AS_YAML_ONLY_SKILLS_PATH)],
+        "skillkit_path": pathlib.Path(AS_YAML_ONLY_SKILLKIT_PATH),
     }
     expected = {
         "id": INSTALLATION_ID,
@@ -2688,6 +2690,7 @@ def _as_yaml_only_base_stanzas():
         "filesystem_skills_paths": [
             str(pathlib.Path(AS_YAML_ONLY_SKILLS_PATH))
         ],
+        "skillkit_path": str(pathlib.Path(AS_YAML_ONLY_SKILLKIT_PATH)),
         # Always emitted, even when unset.
         "thread_persistence_db": {
             "sync_dburi": None,
@@ -3913,6 +3916,21 @@ def test_resolve_skill_configs_unknown_skill_raises():
             [{"kind": "filesystem", "skill_name": "missing"}],
             {},
         )
+
+
+@pytest.mark.parametrize(
+    "w_skillkit_path, expected",
+    [(None, "skillkit"), ("store/skills", "store/skills")],
+)
+def test_installationconfig_skillkit_path(temp_dir, w_skillkit_path, expected):
+    kwargs = BARE_INSTALLATION_CONFIG_KW.copy()
+    kwargs["_config_path"] = temp_dir / "installation.yaml"
+    if w_skillkit_path is not None:
+        kwargs["skillkit_path"] = w_skillkit_path
+
+    i_config = config_installation.InstallationConfig(**kwargs)
+
+    assert i_config.skillkit_path == temp_dir / expected
 
 
 @pytest.mark.parametrize(

@@ -331,7 +331,7 @@ class RoomConfig:
         return upload_path is not None
 
     @property
-    def agui_feature_names(self) -> tuple[str]:
+    def agui_feature_names(self) -> tuple[str, ...]:
         """The feature names from every source, deduplicated and sorted."""
         agent_features = set(self.agent_config.agui_feature_names)
         room_features = set(self._agui_feature_names)

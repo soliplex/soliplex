@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "soliplex-skillkit"
+version = "0.97dev0"
+description = "Build, check and publish skillkit skills for soliplex."
+authors = [{ name = "Enfold", email = "info@enfoldsystems.net" }]
+requires-python = ">=3.13"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "httpx",
+    "pydantic",
+    "pydantic-monty >= 1.7, < 1.8",
+    "pyyaml",
+]
+
+[project.scripts]
+skillkit = "soliplex.skillkit.cli:main"

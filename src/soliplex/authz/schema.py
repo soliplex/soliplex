@@ -54,17 +54,17 @@ class Base(AsyncAttrs, DeclarativeBase):
     }
 
 
-class AdminUser(Base):
-    """Info for users configured as admins.
+class _TokenMatcher:
+    """A row granting a role to the user tokens its 'json_path' matches.
 
     'json_path': an RFC 9535 JSONPath query matched against the user
-        token; the user is an admin when the query matches at least one
-        node. Email-keyed admins are stored as '$[?$.email == "..."]'
+        token; the row matches when the query matches at least one node.
+        Email-keyed rows are stored as '$[?$.email == "..."]'
         (see 'authz.token_field_json_path'), mirroring how 'ACLEntry'
         stores its 'email' / 'preferred_username' discriminators.
     """
 
-    __tablename__ = "admin_users"
+    _stale_entry_message: typing.ClassVar[str]
 
     id_: Mapped[int] = mapped_column(primary_key=True)
 
@@ -99,11 +99,51 @@ class AdminUser(Base):
             match = authz.the_jsonpath_environment.match(self.json_path, token)
         except jsonpath.JSONPathError as exc:
             _authz_logger.warning(
-                loggers.AUTHZ_STALE_ADMIN_ENTRY,
+                self._stale_entry_message,
                 extra={"json_path": self.json_path, "reason": str(exc)},
             )
             return False
         return match is not None
+
+
+class AdminUser(_TokenMatcher, Base):
+    """Users configured as admins."""
+
+    __tablename__ = "admin_users"
+    _stale_entry_message = loggers.AUTHZ_STALE_ADMIN_ENTRY
+
+
+class SkillAuthor(_TokenMatcher, Base):
+    """Users allowed to publish skillkit skills."""
+
+    __tablename__ = "skill_authors"
+    # A deleted author's id is never reused, so a new author cannot
+    # inherit the skills it owned.
+    __table_args__ = {"sqlite_autoincrement": True}
+    _stale_entry_message = loggers.AUTHZ_STALE_SKILL_AUTHOR_ENTRY
+
+
+class SkillkitSkill(Base):
+    """A published skillkit skill name and the author owning it.
+
+    An unowned name ('owner_id' NULL) is published by admins only.
+    """
+
+    __tablename__ = "skillkit_skills"
+
+    id_: Mapped[int] = mapped_column(primary_key=True)
+
+    name: Mapped[str] = mapped_column(unique=True)
+
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("skill_authors.id_", ondelete="SET NULL"),
+        default=None,
+    )
+
+    created: Mapped[datetime.datetime] = mapped_column(
+        sqla_sqltypes.TIMESTAMP(timezone=True),
+        default=_timestamp,
+    )
 
 
 class RoomPolicy(Base):

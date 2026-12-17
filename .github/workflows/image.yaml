@@ -3,7 +3,8 @@ name: Build & publish soliplex container images
 # of the 'Dockerfile' to 'ghcr.io/<owner>/<target>' (#1439).  See
 # 'docs/docker.md'.
 #
-# Each image installs the release's own wheel, taken from:
+# Each image installs the release's own 'soliplex' and
+# 'soliplex-skillkit' wheels, taken from:
 #
 # * a release:  the 'wheel-artifact' which 'pypi.yaml' built and uploaded
 #   to PyPI, passed in when it calls this workflow;
@@ -17,13 +18,13 @@ on:
   workflow_call:
     inputs:
       wheel-artifact:
-        description: "Name of the artifact holding the release's wheel"
+        description: "Name of the artifact holding the release's wheels"
         required: true
         type: string
   workflow_dispatch:
     inputs:
       dry-run:
-        description: "Build the checkout's wheel and smoke-test; push nothing"
+        description: "Build the checkout's wheels and smoke-test; push nothing"
         type: boolean
         default: false
 
@@ -64,28 +65,28 @@ jobs:
         id: version
         run: echo "version=$(uv version --short)" >> "$GITHUB_OUTPUT"
 
-      - name: Fetch the release's wheel (release)
+      - name: Fetch the release's wheels (release)
         if: inputs.wheel-artifact != ''
         uses: actions/download-artifact@v6
         with:
           name: ${{ inputs.wheel-artifact }}
           path: dist
-      - name: Fetch the release's wheel (manual run)
+      - name: Fetch the release's wheels (manual run)
         if: inputs.wheel-artifact == '' && !inputs.dry-run
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           uvx pip download --no-deps --only-binary :all: \
-            --dest dist "soliplex==$VERSION"
-      - name: Build the wheel (dry run)
+            --dest dist "soliplex==$VERSION" "soliplex-skillkit==$VERSION"
+      - name: Build the wheels (dry run)
         if: inputs.dry-run
-        run: uv build --wheel
+        run: uv build --all-packages --wheel
       - name: Export the locked requirements
         run: |
           uv export --frozen --no-dev --extra postgres --group tui \
-            --no-emit-project --no-hashes -o dist/constraints.txt
+            --no-emit-workspace --no-hashes -o dist/constraints.txt
           uv export --frozen --only-group tui \
-            --no-emit-project --no-hashes -o dist/tui.txt
+            --no-emit-workspace --no-hashes -o dist/tui.txt
           ls -l dist
 
       - name: Compute the image tags

@@ -5,6 +5,7 @@ from unittest import mock
 import pydantic
 import pytest
 import sqlalchemy
+from sqlalchemy import exc as sqla_exc
 from sqlalchemy import orm as sqla_orm
 from sqlalchemy.ext import asyncio as sqla_asyncio
 
@@ -50,13 +51,24 @@ def test__timestamp(dt, utc):
     dt.now.assert_called_once_with(utc)
 
 
-def test_adminuser_ctor(the_session):
-    admin_user = authz_schema.AdminUser(json_path=JSON_PATH)
+TOKEN_MATCHERS = pytest.mark.parametrize(
+    "model, stale_message",
+    [
+        (authz_schema.AdminUser, loggers.AUTHZ_STALE_ADMIN_ENTRY),
+        (authz_schema.SkillAuthor, loggers.AUTHZ_STALE_SKILL_AUTHOR_ENTRY),
+    ],
+)
 
-    the_session.add(admin_user)
+
+@TOKEN_MATCHERS
+def test_token_matcher_ctor(the_session, model, stale_message):
+    entry = model(json_path=JSON_PATH)
+
+    the_session.add(entry)
     the_session.commit()
 
 
+@TOKEN_MATCHERS
 @pytest.mark.parametrize(
     "bogus_json_path, expectation",
     [
@@ -67,11 +79,14 @@ def test_adminuser_ctor(the_session):
         ("$.foo", pytest.raises(authz.JSONPathMatchesNull)),
     ],
 )
-def test_adminuser_ctor_invalid_json_path(bogus_json_path, expectation):
+def test_token_matcher_ctor_invalid_json_path(
+    model, stale_message, bogus_json_path, expectation
+):
     with expectation:
-        authz_schema.AdminUser(json_path=bogus_json_path)
+        model(json_path=bogus_json_path)
 
 
+@TOKEN_MATCHERS
 @pytest.mark.parametrize(
     "w_json_path, w_token, exp",
     [
@@ -85,49 +100,85 @@ def test_adminuser_ctor_invalid_json_path(bogus_json_path, expectation):
         ('$[?$.role == "admin"]', {"role": "user"}, False),
     ],
 )
-def test_adminuser_check_token(w_json_path, w_token, exp):
-    admin_user = authz_schema.AdminUser(json_path=w_json_path)
+def test_token_matcher_check_token(
+    model, stale_message, w_json_path, w_token, exp
+):
+    entry = model(json_path=w_json_path)
 
-    assert admin_user.check_token(w_token) is exp
+    assert entry.check_token(w_token) is exp
 
 
 STALE_JSON_PATH = "$[?stale_filter_func($.email)]"
 
 
-def _seed_stale_adminuser(the_session):
-    """Plant an admin entry whose stored 'json_path' no longer compiles.
+def _seed_stale_entry(the_session, model):
+    """Plant an entry whose stored 'json_path' no longer compiles.
 
     The ORM's 'json_path' validator rejects a non-compiling query on
     insert, so seed a valid placeholder query, then rewrite it to the
     non-compiling value with a raw UPDATE (which skips '@validates') and
     refresh the instance from the row.
     """
-    admin_user = authz_schema.AdminUser(json_path=JSON_PATH)
-    the_session.add(admin_user)
+    entry = model(json_path=JSON_PATH)
+    the_session.add(entry)
     the_session.commit()
     the_session.execute(
         sqlalchemy.text(
-            "UPDATE admin_users SET json_path = :stale "
+            f"UPDATE {model.__tablename__} SET json_path = :stale "
             "WHERE json_path = :placeholder"
         ),
         {"stale": STALE_JSON_PATH, "placeholder": JSON_PATH},
     )
     the_session.commit()
-    the_session.refresh(admin_user)
-    return admin_user
+    the_session.refresh(entry)
+    return entry
 
 
-def test_adminuser_check_token_w_stale_json_path(the_session, caplog):
-    admin_user = _seed_stale_adminuser(the_session)
+@TOKEN_MATCHERS
+def test_token_matcher_check_token_w_stale_json_path(
+    the_session, caplog, model, stale_message
+):
+    entry = _seed_stale_entry(the_session, model)
     caplog.set_level(logging.WARNING, logger=loggers.AUTHZ_LOGGER_NAME)
 
-    found = admin_user.check_token({"email": EMAIL})
+    found = entry.check_token({"email": EMAIL})
 
     assert found is False
     (record,) = caplog.records
     assert record.levelno == logging.WARNING
-    assert record.msg == loggers.AUTHZ_STALE_ADMIN_ENTRY
+    assert record.msg == stale_message
     assert record.json_path == STALE_JSON_PATH
+
+
+def test_skillkitskill_owner_set_null_on_author_delete():
+    engine = authz_schema.get_engine()
+    authz_schema.Base.metadata.create_all(engine)
+    with sqla_orm.Session(bind=engine) as session:
+        author = authz_schema.SkillAuthor(json_path=JSON_PATH)
+        session.add(author)
+        session.flush()
+        skill = authz_schema.SkillkitSkill(
+            name="aviation-weather", owner_id=author.id_
+        )
+        session.add(skill)
+        session.commit()
+
+        session.delete(author)
+        session.commit()
+        session.refresh(skill)
+
+        assert skill.owner_id is None
+        assert skill.created is not None
+    engine.dispose()
+
+
+def test_skillkitskill_name_unique(the_session):
+    the_session.add(authz_schema.SkillkitSkill(name="demo"))
+    the_session.commit()
+    the_session.add(authz_schema.SkillkitSkill(name="demo"))
+
+    with pytest.raises(sqla_exc.IntegrityError):
+        the_session.commit()
 
 
 def test_roompolicy_ctor(the_session):

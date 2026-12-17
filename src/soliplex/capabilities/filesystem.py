@@ -78,6 +78,20 @@ class MissingCapabilityFile(ai_exc.ModelRetry):
         super().__init__(f"'{filename}' is not under '{dirname}/'")
 
 
+def confined(base: pathlib.Path, dirname: str, value: str) -> pathlib.Path:
+    """Resolve 'value' against 'base', refusing it outside 'dirname'."""
+    if "\0" in value:
+        raise MissingCapabilityFile(dirname, value)
+
+    root = (base / dirname).resolve()
+    target = (base / value).resolve()
+
+    if not target.is_relative_to(root):
+        raise MissingCapabilityFile(dirname, value)
+
+    return target
+
+
 class NoSuchResource(ai_exc.ModelRetry):
     def __init__(self, path):
         self.path = path
@@ -138,22 +152,13 @@ class FilesystemCapability(ai_capabilities.AbstractCapability[typing.Any]):
             return None
         return ai_toolsets.FunctionToolset(tools)
 
-    def _confined(self, dirname: str, value: str) -> pathlib.Path:
-        root = (self.path / dirname).resolve()
-        target = (self.path / value).resolve()
-
-        if not target.is_relative_to(root):
-            raise MissingCapabilityFile(dirname, value)
-
-        return target
-
     async def read_resource(self, path: str) -> str:
         """Read a bundled resource file.
 
         ``path`` is relative to the capability directory and must point
         below ``resources/``, e.g. ``resources/jabberwocky.md``.
         """
-        target = self._confined(_RESOURCES_DIRNAME, path)
+        target = confined(self.path, _RESOURCES_DIRNAME, path)
 
         if not target.is_file():
             raise NoSuchResource(path)
@@ -167,7 +172,7 @@ class FilesystemCapability(ai_capabilities.AbstractCapability[typing.Any]):
         below ``scripts/``, e.g. ``scripts/poem.py``. ``arguments`` is a
         single shell-style string of command-line arguments.
         """
-        target = self._confined(_SCRIPTS_DIRNAME, script)
+        target = confined(self.path, _SCRIPTS_DIRNAME, script)
 
         if not target.is_file():
             raise NoSuchScript(script)

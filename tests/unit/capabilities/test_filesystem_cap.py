@@ -196,13 +196,14 @@ async def test_read_resource_returns_file_content(temp_dir):
 
 
 @pytest.mark.anyio
-async def test_read_resource_rejects_path_escape(temp_dir):
+@pytest.mark.parametrize("w_path", ["../SKILL.md", "resources/a\x00b.md"])
+async def test_read_resource_rejects_path_escape(temp_dir, w_path):
     path = temp_dir / "test-capability"
     _write_skill(path)
     (path / "resources").mkdir()
 
     with pytest.raises(ModelRetry, match="not under 'resources/'"):
-        await _capability(path).read_resource("../SKILL.md")
+        await _capability(path).read_resource(w_path)
 
 
 @pytest.mark.anyio
@@ -261,13 +262,14 @@ async def test_run_script_reports_stderr_and_exit_status(temp_dir):
 
 
 @pytest.mark.anyio
-async def test_run_script_rejects_path_escape(temp_dir):
+@pytest.mark.parametrize("w_script", ["../../evil.py", "scripts/a\x00b.py"])
+async def test_run_script_rejects_path_escape(temp_dir, w_script):
     path = temp_dir / "test-capability"
     _write_skill(path)
     (path / "scripts").mkdir()
 
     with pytest.raises(ModelRetry, match="not under 'scripts/'"):
-        await _capability(path).run_script("../../evil.py", "")
+        await _capability(path).run_script(w_script, "")
 
 
 @pytest.mark.anyio

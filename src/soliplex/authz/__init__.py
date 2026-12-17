@@ -161,6 +161,40 @@ class AdminUserExists(ValueError):
         )
 
 
+class NoSuchSkillAuthor(ValueError):
+    """Raised when no skill author matches a given JSONPath discriminator."""
+
+    def __init__(self, json_path):
+        self.json_path = json_path
+        super().__init__(f"No skill author exists with json_path: {json_path}")
+
+
+class SkillAuthorExists(ValueError):
+    """Raised when a skill author already exists for a discriminator."""
+
+    def __init__(self, json_path):
+        self.json_path = json_path
+        super().__init__(
+            f"Skill author already exists with json_path: {json_path}"
+        )
+
+
+class SkillNameNotYours(ValueError):
+    """Raised when a skillkit skill name belongs to another author."""
+
+    def __init__(self, name):
+        self.name = name
+        super().__init__(f"Skill {name!r} belongs to another author")
+
+
+class SkillNameTaken(ValueError):
+    """Raised when another first publish of a skill name won the race."""
+
+    def __init__(self, name):
+        self.name = name
+        super().__init__(f"Skill {name!r} was published concurrently")
+
+
 class NoSuchRoomPolicy(ValueError):
     """Raised when no authorization policy exists for a room."""
 
@@ -458,6 +492,62 @@ class AdminUserPolicy(abc.ABC):
         creates the audit record, identifying the privileged operation being
         gated using 'resource' / 'action'. Finally, it returns the result
         from 'is_admin'.
+        """
+
+
+class SkillAuthorPolicy(abc.ABC):
+    """Protocol for checking / managing skill-author discriminators."""
+
+    @abc.abstractmethod
+    async def list_skill_author_discriminators(self) -> list[str]:
+        """List JSONPath discriminators which identify skill authors."""
+
+    @abc.abstractmethod
+    async def add_skill_author_discriminator(self, json_path: str):
+        """Add a user discriminator to the skill authors table."""
+
+    @abc.abstractmethod
+    async def remove_skill_author_discriminator(self, json_path: str):
+        """Remove a user discriminator from the skill authors table."""
+
+    @abc.abstractmethod
+    async def is_skill_author(self, user_token: UserToken) -> bool:
+        """Is the user represented by 'user_token' a skill author or admin?
+
+        This test creates no audit record (see
+        'check_skill_author_access').
+        """
+
+    @abc.abstractmethod
+    async def check_skill_author_access(
+        self,
+        user_token: UserToken,
+        *,
+        resource: str,
+        action: str,
+    ) -> bool:
+        """Return 'is_skill_author', recording an audit record
+
+        'resource' / 'action' identify the gated operation.
+        """
+
+    @abc.abstractmethod
+    async def claim_skill_name(
+        self,
+        user_token: UserToken,
+        name: str,
+        *,
+        has_versions: bool,
+    ) -> None:
+        """Check that the user may publish versions of the skill 'name'
+
+        A new name ('has_versions' false and no owner row) is recorded as
+        owned by the lowest-id skill author matching 'user_token', or as
+        unowned when none matches.  An existing name is open to its owner
+        and to admins, an unowned one to admins only.
+
+        Raises 'SkillNameNotYours' when the user may not publish it, and
+        'SkillNameTaken' when a concurrent first publish recorded it.
         """
 
 

@@ -46,8 +46,11 @@ TEXT_IO_NAMES = frozenset(
 
 # Qualified calls whose trailing name collides with one above, but which
 # do no text IO at all and raise 'TypeError' if handed an 'encoding=':
-# the POSIX 'open(2)' wrapper, and Pillow's decoder entry point.
-NOT_TEXT_IO_QUALNAMES = frozenset({"os.open", "PIL_Image.open"})
+# the POSIX 'open(2)' wrapper, Pillow's decoder entry point, and
+# 'zipfile.ZipFile.open' on the skillkit store's 'archive'.
+NOT_TEXT_IO_QUALNAMES = frozenset(
+    {"os.open", "PIL_Image.open", "archive.open"}
+)
 
 
 class Finding(NamedTuple):
@@ -238,6 +241,7 @@ path.write_text(
     newline="\\n",
 )
 PIL_Image.open(buffer)
+archive.open(info)
 """
 
 SELF_TEST_EXPECTED = [
@@ -253,7 +257,8 @@ SELF_TEST_EXPECTED = [
     Finding("self-test", 18, 18, "fdopen"),
     # Multi-line call: spans lines 21-24.
     Finding("self-test", 21, 24, "write_text"),
-    # 'PIL_Image.open' on line 25 is absent: an exempt qualified name.
+    # 'PIL_Image.open' on line 25 and 'archive.open' on line 26 are
+    # absent: exempt qualified names.
 ]
 
 

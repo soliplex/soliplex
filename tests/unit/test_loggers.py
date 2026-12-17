@@ -595,6 +595,115 @@ def test_admin_users_cleared(audit_records):
     )
 
 
+# --- SkillAuthorsAuditLog -------------------------------------------------
+
+
+def test_skillauthorsauditlog_ctor():
+    found = loggers.SkillAuthorsAuditLog(claims=CLAIMS)
+
+    assert found.name == loggers.SOLIPLEX_AUDIT_LOGGER_NAME
+    assert found.extra == {
+        loggers.SOLIPLEX_AUDIT_LOGGER_SCOPE_EXTRA: (
+            loggers.AuditLogScopes.SKILL_AUTHORS
+        ),
+        "claims": CLAIMS,
+    }
+
+
+@pytest.mark.parametrize(
+    "method, args, message, levelno, outcome, fields",
+    [
+        (
+            "skill_author_access_allowed",
+            {"resource": "skill", "action": loggers.AUDIT_ACTION_CREATE},
+            loggers.AUDIT_SKILL_AUTHOR_ACCESS,
+            logging.INFO,
+            loggers.AUDIT_OUTCOME_SUCCESS,
+            {"resource": "skill", "action": loggers.AUDIT_ACTION_CREATE},
+        ),
+        (
+            "skill_author_access_denied",
+            {"resource": "skill", "action": loggers.AUDIT_ACTION_CREATE},
+            loggers.AUDIT_SKILL_AUTHOR_ACCESS,
+            logging.ERROR,
+            loggers.AUDIT_OUTCOME_DENIED,
+            {"resource": "skill", "action": loggers.AUDIT_ACTION_CREATE},
+        ),
+        (
+            "skill_authors_listed",
+            {},
+            loggers.AUDIT_SKILL_AUTHORS_LISTED,
+            logging.INFO,
+            loggers.AUDIT_OUTCOME_SUCCESS,
+            {},
+        ),
+        (
+            "skill_author_added",
+            {"discriminator": "alice"},
+            loggers.AUDIT_SKILL_AUTHOR_ADDED,
+            logging.INFO,
+            loggers.AUDIT_OUTCOME_SUCCESS,
+            {"discriminator": "alice"},
+        ),
+        (
+            "skill_author_add_failed",
+            {"discriminator": "alice", "reason": "dup"},
+            loggers.AUDIT_SKILL_AUTHOR_ADDED,
+            logging.ERROR,
+            loggers.AUDIT_OUTCOME_ERROR,
+            {"discriminator": "alice", "reason": "dup"},
+        ),
+        (
+            "skill_author_removed",
+            {"discriminator": "alice"},
+            loggers.AUDIT_SKILL_AUTHOR_REMOVED,
+            logging.INFO,
+            loggers.AUDIT_OUTCOME_SUCCESS,
+            {"discriminator": "alice"},
+        ),
+        (
+            "skill_published",
+            {"name": "demo", "version": "1.0.0", "sha256": "ab"},
+            loggers.AUDIT_SKILL_PUBLISHED,
+            logging.INFO,
+            loggers.AUDIT_OUTCOME_SUCCESS,
+            {"skill_name": "demo", "version": "1.0.0", "sha256": "ab"},
+        ),
+        (
+            "skill_publish_denied",
+            {"name": "demo"},
+            loggers.AUDIT_SKILL_PUBLISHED,
+            logging.ERROR,
+            loggers.AUDIT_OUTCOME_DENIED,
+            {"skill_name": "demo"},
+        ),
+        (
+            "skill_author_remove_failed",
+            {"discriminator": "alice", "reason": "miss"},
+            loggers.AUDIT_SKILL_AUTHOR_REMOVED,
+            logging.ERROR,
+            loggers.AUDIT_OUTCOME_ERROR,
+            {"discriminator": "alice", "reason": "miss"},
+        ),
+    ],
+)
+def test_skill_authors_audit_events(
+    audit_records, method, args, message, levelno, outcome, fields
+):
+    wrapper = loggers.SkillAuthorsAuditLog(claims=CLAIMS)
+
+    getattr(wrapper, method)(**args)
+
+    _assert_audit_record(
+        audit_records[-1],
+        message=message,
+        levelno=levelno,
+        outcome=outcome,
+        scope=loggers.AuditLogScopes.SKILL_AUTHORS,
+        fields={"claims": CLAIMS} | fields,
+    )
+
+
 # --- InstallationConfigAuditLog -------------------------------------------
 
 

@@ -56,6 +56,12 @@ requires_posix_symlinks = pytest.mark.skipif(
     reason="needs a POSIX host: symlinks",
 )
 
+# 'pgrep' exists only on POSIX hosts.
+requires_posix_pgrep = pytest.mark.skipif(
+    os.name != "posix",
+    reason="needs a POSIX host: 'pgrep'",
+)
+
 # root bypasses permission checks, so a 'chmod(0)' directory stays
 # readable.  'os.geteuid' exists only on POSIX.
 requires_non_root = pytest.mark.skipif(
@@ -75,4 +81,7 @@ POSIX_ONLY_COVERAGE_OMIT = (
     "tests/unit/test_util_symlinks.py",
     "tests/unit/views/test_room_file_uploads_symlinks.py",
     "tests/unit/config/test_config_utils_symlinks.py",
+    "skillkit/tests/test_bundle_symlinks.py",
+    "skillkit/tests/test_auth_file_modes.py",
+    "skillkit/tests/test_runner_workers.py",
 )

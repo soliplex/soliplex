@@ -23,6 +23,7 @@ nav = [
     { "Docker" = "docker.md" },
     { "RAG DB" = "rag.md" },
     { "Documentation Skill" = "docs-skill.md" },
+    { "Skillkit Skills" = "skillkit.md" },
   ]},
   { "Configuration" = [
     { "Filesystem Layout" = "config/filesystem_layout.md" },
