@@ -207,6 +207,7 @@ differs by kind:
 | `haiku.rag.skills.rag` | `false` |
 | `bwrap_sandbox` | `false` |
 | `entrypoint` | `true` |
+| `skillkit` | `true` |
 | filesystem skills, named in `installation_skill_names` | `true` |
 
 Defer a skill to keep its instructions out of a room whose agent rarely

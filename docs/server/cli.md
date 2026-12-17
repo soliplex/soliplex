@@ -833,6 +833,24 @@ the room's aggregate set has no corresponding registration; the server
 will raise `KeyError` when synthesizing initial AG-UI state for a new
 thread in that room.
 
+Rooms with `kind: skillkit` skills get a "Skillkit skills" block
+listing each skill with the room's current version:
+
+```text
+   Skillkit skills
+   - <skill_name>          : <version>
+     held back by network_allow: <version>
+     unreadable: <version>
+   - <skill_name>          : ERROR: <reason> (pin <pin>)
+```
+
+A `held back` line names a published version passed over because its
+`network` goes beyond the room's `network_allow`. An `unreadable` line
+names a published version passed over because it fails to load. `ERROR` means the room has no usable
+version, with `<reason>` one of `skill_missing`, `skill_unreadable`,
+`pin_missing`, `pin_unreadable`, `pin_not_granted`, `none_granted` and
+`none_readable`, followed by the pin when the room sets one.
+
 Rooms with no RAG configuration omit the "Haiku Rag DBs" block.
 Within the block, each RAG-bearing sub-config (the agent, a named
 skill, or a named tool) gets its own row — successes and failures are
@@ -861,15 +879,19 @@ shown as `error` rather than a number.
 - `0` — every room's runtime model converted, every room's `id` matched
   its directory, every file a room names was inside its directory,
   every aggregated AG-UI feature name resolved against the registry,
-  every RAG configuration resolved, and every document count completed.
+  every RAG configuration resolved, every document count completed,
+  and every skillkit skill had a usable version and nothing held back or
+  unreadable.
 - `1` — at least one room failed runtime-model validation, had an `id`
   not matching its directory, named a file outside its directory,
   referenced an unregistered AG-UI feature name, had a missing RAG
-  file, or had a failing `count_documents` query. In `--quiet` mode,
-  the per-room errors are printed as JSON on stdout before exit;
+  file, had a failing `count_documents` query, or had a skillkit skill
+  with an `ERROR`, a `held back` or an `unreadable` line. In `--quiet`
+  mode, the per-room errors are printed as JSON on stdout before exit;
   unregistered feature names appear under the `agui_features` key,
-  mismatched IDs under `rooms_id_mismatch`, and files outside a room's
-  directory under `rooms_non_local_paths`.
+  mismatched IDs under `rooms_id_mismatch`, files outside a room's
+  directory under `rooms_non_local_paths`, and skillkit skills under
+  `skillkit`.
 
 #### Examples
 
@@ -2346,6 +2368,83 @@ Wipe every admin via an empty document:
 ```bash
 echo 'admin_users: []' \
   | soliplex-cli admin-users from-yaml example/installation.yaml
+```
+
+## `skill-authors`
+
+The `skill-authors` group manages the users allowed to publish
+[skillkit skills](../skillkit.md) through `POST /api/v1/skills`. Each
+author entry is an RFC 9535 JSONPath query stored in the installation's
+authorization database, matched against the user's token claims as
+[`admin-users`](#admin-users) entries are. Admins publish without an
+author entry.
+
+The first author to publish a skill name owns it. Later versions of that
+name come from the same author or from an admin.
+
+The three commands share the conventions of `admin-users`:
+
+- Positional argument `INSTALLATION_CONFIG_PATH`, falling back to the
+  `SOLIPLEX_INSTALLATION_PATH` environment variable.
+- An in-memory authorization database (`sqlite://`) makes each command
+  exit with status `1` without touching it.
+- On success, the current author list is printed as a single JSON object
+  on stdout. Email-keyed authors show as their email, and any other entry
+  as its query:
+
+  ```json
+  {"skill_authors": ["alice@example.com", "$[?$.groups[?@ == \"authors\"]]"]}
+  ```
+
+- The group-level `--cli-log-config PATH` option (also read from
+  `SOLIPLEX_CLI_LOG_CONFIG`) enables CLI audit logging. See
+  [CLI Audit Logging](../config/logging.md#cli-audit-logging).
+
+### `skill-authors list`
+
+Print the current skill authors.
+
+```bash
+soliplex-cli skill-authors list [OPTIONS] [INSTALLATION_CONFIG_PATH]
+```
+
+### `skill-authors add`
+
+Add a skill author, then print the list.
+
+```bash
+soliplex-cli skill-authors add [OPTIONS] INSTALLATION_CONFIG_PATH [EMAIL]
+```
+
+Exactly one discriminator names the author: the positional `EMAIL`,
+`--preferred-username USERNAME`, or `--json-path QUERY`, stored as in
+[`admin-users add`](#admin-users-add). The command exits with status `1`
+when the discriminator selection is invalid, when the query is already an
+author, or when the query matches a token lacking the claims it names.
+
+```bash
+soliplex-cli skill-authors add example/installation.yaml alice@example.com
+soliplex-cli skill-authors add example/installation.yaml \
+  --json-path '$[?$.groups[?@ == "authors"]]'
+```
+
+### `skill-authors delete`
+
+Remove a skill author, then print the list. The author's skills become
+unowned, and only admins publish them afterwards.
+
+```bash
+soliplex-cli skill-authors delete [OPTIONS] INSTALLATION_CONFIG_PATH [EMAIL]
+```
+
+The discriminators are those of `skill-authors add`, matched by string
+equality against the stored query. `--allow-invalid-json-path` skips the
+JSONPath compile check, so an entry whose query no longer compiles can
+still be removed. The command exits with status `1` when no author
+matches.
+
+```bash
+soliplex-cli skill-authors delete example/installation.yaml alice@example.com
 ```
 
 ## `room-authz`

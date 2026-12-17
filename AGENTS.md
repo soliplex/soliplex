@@ -105,7 +105,9 @@ tree). The configured hooks (see `.pre-commit-config.yaml`) enforce:
 
 ## Testing Requirements
 
-- Unit tests live in `tests/unit/`, mirroring the `src/soliplex/` structure
+- Unit tests live in `tests/unit/`, mirroring the `src/soliplex/` structure,
+  and in `skillkit/tests/` for the `soliplex-skillkit` package. Both are in
+  `testpaths`, so `uv run pytest` runs them together
 - 100% branch coverage is enforced via pytest-cov (`--cov-fail-under=100`)
 - Coverage measures six targets (see `addopts` in `pyproject.toml`):
   `src/soliplex`, `tests/unit`, `scripts`,
@@ -155,11 +157,14 @@ tree). The configured hooks (see `.pre-commit-config.yaml`) enforce:
   `test_sandbox_workdirs.py` under `tests/unit/views/`) therefore carry
   `pytestmark = _platform.requires_posix_sandbox` and skip whole off
   POSIX
+- Test modules needing another POSIX primitive (`0o600` file modes,
+  symlinks, `pgrep`) skip whole the same way, each with its own
+  `requires_posix_*` marker
 - The 100% gate still applies off POSIX. `tests/conftest.py` drops the
-  two skipped modules, and the two they cover, from the coverage
+  skipped modules, and the modules only they cover, from the coverage
   *report* (`tests/_platform.py: POSIX_ONLY_COVERAGE_OMIT`), warning
   that it has -- so everything the host can measure is still held to
-  100%, and only the sandbox needs re-checking on Linux
+  100%, and only those modules need re-checking on Linux
 - CI checks that: `.github/workflows/python-test.yaml` runs the unit
   suite on `windows-latest` as well, on Python 3.13 only, with the
   functional step skipped there. The 100% gate applies to that job like
@@ -420,6 +425,8 @@ See `pyproject.toml` for authoritative version constraints.
   command list
 - `soliplex-tui` -- terminal UI client
 - `soliplex-tui-serve` -- TUI server
+- `skillkit` -- the skill authors' CLI, from `soliplex-skillkit`
+  (`check`, `run`, `build`, `login`, `publish`)
 
 ## Environment Variables
 

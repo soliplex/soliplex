@@ -70,9 +70,10 @@ as a finding.
 
 ## CLI Audit Logging
 
-Privileged `soliplex-cli` operations (the `admin-users` and `room-authz`
-mutations and security-object reads) emit audit records to the dedicated
-`soliplex-audit` logger, the same way the REST API does. By default the CLI
+Privileged `soliplex-cli` operations (the `admin-users`, `skill-authors`
+and `room-authz` mutations and security-object reads) emit audit records
+to the dedicated `soliplex-audit` logger, the same way the REST API does.
+By default the CLI
 **suppresses** these records so they do not intermingle with normal command
 output during interactive use — the installation's own `logging_config_file`
 (which typically targets `sys.stdout`, for the *server*) is deliberately
@@ -83,8 +84,9 @@ Python logging-config YAML — one that routes the `soliplex-audit`
 logger to the appropriate sink — via the `--cli-log-config` option
 (or set the `SOLIPLEX_CLI_LOG_CONFIG` environment variable).
 
-The option is a **group-level** option on the `admin-users`, `room-authz`,
-and `audit` command groups, so it must appear **before** the subcommand name:
+The option is a **group-level** option on the `admin-users`,
+`skill-authors`, `room-authz`, and `audit` command groups, so it must
+appear **before** the subcommand name:
 
 ```bash
 # via the option (before the subcommand):
@@ -120,6 +122,11 @@ loggers:
 Each record carries an `outcome` field (`success`, `denied`, or `error`)
 and an `audit-scope` field, so failed and denied operations are audited
 alongside successful ones.
+
+The `skill-authors` scope covers the `skill-authors` commands, the
+skill-author check on `POST /api/v1/skills`, and each published skillkit
+skill version, recorded with the user's claims, the skill name, the
+version and the archive's sha256.
 
 ## Configure Logging `extra` Values from Request Headers
 

@@ -66,6 +66,9 @@ subcommand and option.
   model pulls, ...)
 - `soliplex-tui` -- terminal UI client
 - `soliplex-tui-serve` -- TUI server
+- `skillkit` -- the skill authors' CLI, from `soliplex-skillkit`
+  (`check`, `run`, `build`, `login`, `publish`), described in
+  [docs/skillkit.md](docs/skillkit.md)
 
 ## Repository structure
 
@@ -188,7 +191,9 @@ The configured hooks (see `.pre-commit-config.yaml`) enforce:
 ## Testing
 
 - Unit tests live in `tests/unit/`, mirroring the `src/soliplex/`
-  structure.
+  structure, and in `skillkit/tests/` for the `soliplex-skillkit`
+  package. Both are in `testpaths`, so `uv run pytest` runs them
+  together.
 - 100% branch coverage is enforced via pytest-cov
   (`--cov-fail-under=100`). Coverage is measured over six targets (see
   `addopts` in `pyproject.toml`): `src/soliplex`, `tests/unit`, `scripts`,
@@ -277,8 +282,8 @@ one.
 ### Running the unit tests off Linux
 
 Linux is the supported platform, and the whole unit suite runs there. It
-also runs green on Windows and macOS, with two modules skipped: the ones
-covering the bubblewrap sandbox. `bwrap` is Linux-only, and so is
+also runs green on Windows and macOS, with some modules skipped, chiefly
+the two covering the bubblewrap sandbox. `bwrap` is Linux-only, and so is
 everything its tests build to exercise it -- an `O_NOFOLLOW` open, a
 FIFO, a symlink, `PosixPath.resolve` rejecting an embedded NUL -- so
 there is nothing left for them to assert on a host without it.
@@ -287,18 +292,20 @@ there is nothing left for them to assert on a host without it.
 sandbox -- `test_bwrap_sandbox.py` under `tests/unit/skills/`, and
 `test_sandbox_workdirs.py` under `tests/unit/views/` -- each set
 `pytestmark = _platform.requires_posix_sandbox`, which skips the module
-where `os.name` is not `"posix"`.
+where `os.name` is not `"posix"`. Test modules needing another POSIX
+primitive (`0o600` file modes, symlinks, `pgrep`) skip whole the same
+way, each with its own `requires_posix_*` marker.
 
 Those skips leave the code they cover unmeasured, which would make the
 100% gate unmeetable. Rather than relax the gate, `tests/conftest.py`
 narrows what it is measured against: a `pytest_configure` hook adds
-`POSIX_ONLY_COVERAGE_OMIT` -- the two skipped test modules, and
+`POSIX_ONLY_COVERAGE_OMIT` -- the skipped test modules, and
 `soliplex.skills.bwrap_sandbox` and `soliplex.views.sandbox_workdirs`
 with them -- to the coverage report's `omit`, and warns (an
 `UnsupportedPlatformWarning`, listed in pytest's warnings summary) that
 it has. Everything else is still held to 100%, so a Windows or macOS run
-does catch a coverage regression; only the sandbox needs re-checking on
-Linux.
+does catch a coverage regression. Only those modules need re-checking
+on Linux.
 
 Two notes on the hook, for anyone changing it. It omits at *report*
 time, not run time: measurement has already started by the time
