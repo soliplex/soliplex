@@ -82,5 +82,6 @@ POSIX_ONLY_COVERAGE_OMIT = (
     "tests/unit/views/test_room_file_uploads_symlinks.py",
     "tests/unit/config/test_config_utils_symlinks.py",
     "skillkit/tests/test_bundle_symlinks.py",
+    "skillkit/tests/test_auth_file_modes.py",
     "skillkit/tests/test_runner_workers.py",
 )
