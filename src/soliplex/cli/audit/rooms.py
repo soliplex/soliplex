@@ -8,12 +8,14 @@ from haiku.rag import client as hr_client
 
 from soliplex import installation
 from soliplex import models
+from soliplex import skillkit_store
 from soliplex.cli import types
 from soliplex.cli.audit import _common as audit_common
 from soliplex.cli.audit import interpolation as audit_interpolation
 from soliplex.cli.audit import non_local_paths as audit_non_local
 from soliplex.config import agui as config_agui
 from soliplex.config import rag as config_rag
+from soliplex.config import skills as config_skills
 
 
 async def _async_count(rag):
@@ -162,6 +164,62 @@ def _invalid_room_rag_dbs(
     return {}
 
 
+def _room_skillkit_status(
+    the_installation: installation.Installation,
+) -> dict[str, dict[str, dict]]:
+    """Report each room's skillkit skills and their resolved versions"""
+    root = the_installation._config.skillkit_path
+    status: dict[str, dict[str, dict]] = {}
+
+    for room_config in the_installation._config.room_configs.values():
+        if room_config.skills is None:
+            continue
+
+        per_room: dict[str, dict] = {}
+        for s_config in room_config.skills.skill_configs.values():
+            if not isinstance(s_config, config_skills.SkillkitSkillConfig):
+                continue
+
+            resolution = skillkit_store.resolve(
+                root, s_config.name, s_config.version, s_config.network_allow
+            )
+            per_room[s_config.name] = {
+                "reason": resolution.reason,
+                "pin": s_config.version,
+                "version": (
+                    None
+                    if resolution.skill is None
+                    else resolution.skill.version
+                ),
+                "held_back": resolution.held_back,
+                "unreadable": resolution.unreadable,
+            }
+
+        if per_room:
+            status[room_config.id] = per_room
+
+    return status
+
+
+def _room_skillkit_findings(status: dict[str, dict[str, dict]]) -> dict:
+    """Report skillkit skills with no version or with skipped versions"""
+    findings = {}
+    for room_id, per_room in status.items():
+        per_room_findings = {
+            name: finding
+            for name, finding in per_room.items()
+            if finding["version"] is None
+            or finding["held_back"]
+            or finding["unreadable"]
+        }
+        if per_room_findings:
+            findings[room_id] = per_room_findings
+
+    if findings:
+        return {"skillkit": findings}
+    return {}
+
+
 def _audit_rooms_section(
     ctx: typer.Context,
     installation_path: types.installation_path_type,
@@ -201,6 +259,9 @@ def _audit_rooms_section(
     mismatched = _mismatched_room_ids(the_installation)
     errors |= mismatched
     mismatched_rooms = mismatched.get("rooms_id_mismatch", {})
+
+    skillkit_rooms = _room_skillkit_status(the_installation)
+    errors |= _room_skillkit_findings(skillkit_rooms)
 
     # Deliberately bypass auth check done by 'get_room_configs' here.
     available_rooms = the_installation._config.room_configs
@@ -275,6 +336,25 @@ def _audit_rooms_section(
                         f"{cfg.rag_db_audit_path:30} {count_display}"
                     )
                 tc_print()
+
+        per_room_skillkit = skillkit_rooms.get(room_config.id, {})
+        if per_room_skillkit:
+            tc_print()
+            tc_print("   Skillkit skills")
+            for s_name, finding in per_room_skillkit.items():
+                if finding["version"] is None:
+                    pin = finding["pin"]
+                    pinned = "" if pin is None else f" (pin {pin})"
+                    tc_print(
+                        f"   - {s_name:20}: ERROR: {finding['reason']}{pinned}"
+                    )
+                else:
+                    tc_print(f"   - {s_name:20}: {finding['version']}")
+                for version in finding["held_back"]:
+                    tc_print(f"     held back by network_allow: {version}")
+                for version in finding["unreadable"]:
+                    tc_print(f"     unreadable: {version}")
+            tc_print()
         tc_line()
 
     interpolation_errors = audit_interpolation._invalid_room_interpolations(

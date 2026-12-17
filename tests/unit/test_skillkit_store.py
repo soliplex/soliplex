@@ -20,11 +20,12 @@ from soliplex.authz import schema as authz_schema
 from soliplex.config import installation as config_installation
 from soliplex.skillkit import bundle
 from soliplex.skillkit import limits
+from tests.unit import _test_skillkit
 
 EMAIL = "alice@example.com"
 TOKEN = {"email": EMAIL}
 SKILL_MD = "---\nname: demo\ndescription: Demo.\nversion: {version}\n---\n"
-TOOL = 'def main() -> int:\n    """Do."""\n    return 1\n'
+TOOL = _test_skillkit.TOOL
 
 
 def _zip(entries):
@@ -417,18 +418,6 @@ async def test_two_first_publishes_of_one_name(tmp_path):
 GRANT = "https://api.example.com/"
 
 
-def _publish_dir(root, version, network=(), name="demo"):
-    path = root / name / version
-    (path / "scripts").mkdir(parents=True)
-    lines = [f"  - {prefix}" for prefix in network]
-    (path / "SKILL.md").write_text(
-        f"---\nname: {name}\ndescription: Demo {version}.\n"
-        f"version: {version}\nnetwork:\n" + "\n".join(lines) + "\n---\n",
-        encoding="utf-8",
-    )
-    (path / "scripts" / "tool.py").write_text(TOOL, encoding="utf-8")
-
-
 def _break(root, version):
     (root / "demo" / version / "SKILL.md").write_text("broken")
 
@@ -522,9 +511,9 @@ def test_resolve(
     unreadable,
 ):
     for version, network in versions_kw.items():
-        _publish_dir(tmp_path, version, network)
+        _test_skillkit.publish_dir(tmp_path, version, network)
     for version in broken:
-        _publish_dir(tmp_path, version)
+        _test_skillkit.publish_dir(tmp_path, version)
         _break(tmp_path, version)
 
     found = skillkit_store.resolve(tmp_path, "demo", pin, allow)
@@ -536,7 +525,7 @@ def test_resolve(
 
 
 def test_resolve_caches_versions(tmp_path):
-    _publish_dir(tmp_path, "1.0.0", [GRANT])
+    _test_skillkit.publish_dir(tmp_path, "1.0.0", [GRANT])
     first = skillkit_store.resolve(tmp_path, "demo", None, [GRANT])
     _break(tmp_path, "1.0.0")
 
@@ -546,7 +535,7 @@ def test_resolve_caches_versions(tmp_path):
 
 
 def test_resolve_logs_unreadable_version(tmp_path, caplog):
-    _publish_dir(tmp_path, "1.0.0")
+    _test_skillkit.publish_dir(tmp_path, "1.0.0")
     _break(tmp_path, "1.0.0")
     caplog.set_level(logging.WARNING, logger=loggers.SKILLKIT_LOGGER_NAME)
 
@@ -559,8 +548,8 @@ def test_resolve_logs_unreadable_version(tmp_path, caplog):
 
 
 def test_resolve_skips_version_on_os_error(tmp_path, caplog):
-    _publish_dir(tmp_path, "1.0.0", [GRANT])
-    _publish_dir(tmp_path, "1.1.0", [GRANT])
+    _test_skillkit.publish_dir(tmp_path, "1.0.0", [GRANT])
+    _test_skillkit.publish_dir(tmp_path, "1.1.0", [GRANT])
     newest = skillkit_store.bundle_path(tmp_path, "demo", "1.1.0")
     load_bundle = bundle.load_bundle
 

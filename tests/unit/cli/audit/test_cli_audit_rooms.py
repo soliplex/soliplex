@@ -7,6 +7,8 @@ import pytest
 
 from soliplex.cli.audit import rooms as audit_rooms
 from soliplex.config import rag as config_rag
+from soliplex.config import skills as config_skills
+from tests.unit import _test_skillkit
 from tests.unit.cli.audit import audit_helpers
 
 TESTING_RAG_ERROR = "testing rag error"
@@ -326,6 +328,124 @@ def test__invalid_room_agui_features(
     found = audit_rooms._invalid_room_agui_features(the_installation)
 
     assert found == exp_errors
+
+
+GRANT = "https://api.example.com/"
+OTHER = "https://other.example.com/"
+
+
+def _skillkit_room(room_id, skill_configs):
+    room_config = mock.Mock()
+    room_config.id = room_id
+    room_config.skills.skill_configs = {
+        s_config.name: s_config for s_config in skill_configs
+    }
+    return room_config
+
+
+def _skillkit_cfg(name="demo", version=None, network_allow=(GRANT,)):
+    return config_skills.SkillkitSkillConfig(
+        name=name, version=version, network_allow=list(network_allow)
+    )
+
+
+def _finding(reason, version=None, held_back=(), unreadable=(), pin=None):
+    return {
+        "reason": reason,
+        "pin": pin,
+        "version": version,
+        "held_back": list(held_back),
+        "unreadable": list(unreadable),
+    }
+
+
+@pytest.mark.parametrize(
+    "published, broken, cfg, exp_finding",
+    [
+        (
+            {"1.0.0": [GRANT]},
+            (),
+            _skillkit_cfg(),
+            _finding("selected", "1.0.0"),
+        ),
+        ({}, (), _skillkit_cfg(), _finding("skill_missing")),
+        ({"1.0.0": []}, (), _skillkit_cfg(), _finding("selected", "1.0.0")),
+        (
+            {"1.0.0": [GRANT], "1.1.0": [OTHER]},
+            (),
+            _skillkit_cfg(),
+            _finding("selected", "1.0.0", held_back=["1.1.0"]),
+        ),
+        (
+            {"1.0.0": [GRANT], "1.1.0": [GRANT]},
+            ("1.1.0",),
+            _skillkit_cfg(),
+            _finding("selected", "1.0.0", unreadable=["1.1.0"]),
+        ),
+        (
+            {"1.0.0": [GRANT]},
+            (),
+            _skillkit_cfg(version="2.0.0"),
+            _finding("pin_missing", pin="2.0.0"),
+        ),
+        (
+            {"1.0.0": [OTHER]},
+            (),
+            _skillkit_cfg(version="1.0.0"),
+            _finding("pin_not_granted", held_back=["1.0.0"], pin="1.0.0"),
+        ),
+    ],
+)
+def test__room_skillkit_status(
+    the_installation, tmp_path, published, broken, cfg, exp_finding
+):
+    for version, network in published.items():
+        _test_skillkit.publish_dir(tmp_path, version, network)
+    for version in broken:
+        (tmp_path / "demo" / version / "SKILL.md").write_text("broken")
+    the_installation._config.skillkit_path = tmp_path
+    the_installation._config.room_configs = {
+        "r1": _skillkit_room("r1", [cfg, mock.Mock(name="other")]),
+    }
+
+    found = audit_rooms._room_skillkit_status(the_installation)
+
+    assert found == {"r1": {"demo": exp_finding}}
+
+
+def test__room_skillkit_status_wo_skills(the_installation, tmp_path):
+    room_config = mock.Mock()
+    room_config.skills = None
+    the_installation._config.skillkit_path = tmp_path
+    the_installation._config.room_configs = {
+        "r1": room_config,
+        "r2": _skillkit_room("r2", [mock.Mock(name="other")]),
+    }
+
+    assert audit_rooms._room_skillkit_status(the_installation) == {}
+
+
+def test__room_skillkit_findings():
+    in_use = _finding("selected", "1.0.0")
+    held_back = _finding("selected", "1.0.0", held_back=["1.1.0"])
+    unreadable = _finding("selected", "1.0.0", unreadable=["1.1.0"])
+    missing = _finding("skill_missing")
+    status = {
+        "r1": {"a": in_use},
+        "r2": {"a": in_use, "b": held_back, "c": unreadable, "d": missing},
+    }
+
+    found = audit_rooms._room_skillkit_findings(status)
+
+    assert found == {
+        "skillkit": {"r2": {"b": held_back, "c": unreadable, "d": missing}}
+    }
+
+
+def test__room_skillkit_findings_wo_findings():
+    status = {"r1": {"a": _finding("selected", "1.0.0")}}
+
+    assert audit_rooms._room_skillkit_findings(status) == {}
 
 
 @pytest.mark.parametrize(
