@@ -2962,3 +2962,216 @@ async def test_threadstorage_index_run_text_skips_run_without_text(
         )
 
     assert await _text_search_of(the_async_session, thread_id) is None
+
+
+def _history_run_input(message_id, prompt):
+    return agui_core.RunAgentInput(
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+        state={},
+        messages=[
+            agui_core.UserMessage(id=message_id, content=prompt),
+        ],
+        tools=[],
+        context=[],
+        forwarded_props=None,
+    )
+
+
+def _history_run_events(message_id, reply):
+    return [
+        agui_core.RunStartedEvent(
+            thread_id=TEST_THREAD_ID_STR,
+            run_id=TEST_RUN_ID_STR,
+        ),
+        agui_core.TextMessageStartEvent(message_id=message_id),
+        agui_core.TextMessageContentEvent(
+            message_id=message_id,
+            delta=reply,
+        ),
+        agui_core.TextMessageEndEvent(message_id=message_id),
+        agui_core.RunFinishedEvent(
+            thread_id=TEST_THREAD_ID_STR,
+            run_id=TEST_RUN_ID_STR,
+        ),
+    ]
+
+
+async def _start_history_run(ts, *, thread_id, run, prompt_id, prompt):
+    run_id = await run.awaitable_attrs.run_id
+    await ts.add_run_input(
+        user_name=USER_NAME,
+        room_id=ROOM_ID,
+        thread_id=thread_id,
+        run_id=run_id,
+        run_input=_history_run_input(prompt_id, prompt),
+    )
+    return run_id
+
+
+async def _finish_history_run(ts, *, thread_id, run_id, reply_id, reply):
+    await ts.save_run_events(
+        user_name=USER_NAME,
+        room_id=ROOM_ID,
+        thread_id=thread_id,
+        run_id=run_id,
+        events=_history_run_events(reply_id, reply),
+    )
+
+
+def _message_tuples(messages):
+    return [(msg.id, msg.role, msg.content) for msg in messages]
+
+
+@pytest.mark.asyncio
+async def test_threadstorage_get_parent_messages_wo_parent_run(
+    the_async_session,
+    unit_of_work,
+):
+    ts = agui_persistence.ThreadStorage(the_async_session)
+    async with unit_of_work():
+        thread = await ts.new_thread(
+            user_name=USER_NAME,
+            email=EMAIL,
+            room_id=ROOM_ID,
+        )
+        thread_id = await thread.awaitable_attrs.thread_id
+        (earlier,) = await thread.list_runs()
+        earlier_id = await _start_history_run(
+            ts,
+            thread_id=thread_id,
+            run=earlier,
+            prompt_id="user-1",
+            prompt="earlier prompt",
+        )
+        await _finish_history_run(
+            ts,
+            thread_id=thread_id,
+            run_id=earlier_id,
+            reply_id="reply-1",
+            reply="earlier reply",
+        )
+        run = await ts.new_run(
+            user_name=USER_NAME,
+            room_id=ROOM_ID,
+            thread_id=thread_id,
+        )
+    run_id = await run.awaitable_attrs.run_id
+
+    found = await ts.get_parent_messages(
+        user_name=USER_NAME,
+        room_id=ROOM_ID,
+        thread_id=thread_id,
+        run_id=run_id,
+    )
+
+    assert found == []  # an earlier run is not a parent
+
+
+@pytest.mark.asyncio
+async def test_threadstorage_get_parent_messages_w_parent_run(
+    the_async_session,
+    unit_of_work,
+):
+    ts = agui_persistence.ThreadStorage(the_async_session)
+    async with unit_of_work():
+        thread = await ts.new_thread(
+            user_name=USER_NAME,
+            email=EMAIL,
+            room_id=ROOM_ID,
+        )
+        thread_id = await thread.awaitable_attrs.thread_id
+        (parent,) = await thread.list_runs()
+        parent_id = await _start_history_run(
+            ts,
+            thread_id=thread_id,
+            run=parent,
+            prompt_id="user-1",
+            prompt="parent prompt",
+        )
+        await _finish_history_run(
+            ts,
+            thread_id=thread_id,
+            run_id=parent_id,
+            reply_id="reply-1",
+            reply="parent reply",
+        )
+        sibling = await ts.new_run(
+            user_name=USER_NAME,
+            room_id=ROOM_ID,
+            thread_id=thread_id,
+            parent_run_id=parent_id,
+        )
+        sibling_id = await _start_history_run(
+            ts,
+            thread_id=thread_id,
+            run=sibling,
+            prompt_id="user-2",
+            prompt="sibling prompt",
+        )
+        await _finish_history_run(
+            ts,
+            thread_id=thread_id,
+            run_id=sibling_id,
+            reply_id="reply-2",
+            reply="sibling reply",
+        )
+        run = await ts.new_run(
+            user_name=USER_NAME,
+            room_id=ROOM_ID,
+            thread_id=thread_id,
+            parent_run_id=parent_id,
+        )
+    run_id = await run.awaitable_attrs.run_id
+
+    found = await ts.get_parent_messages(
+        user_name=USER_NAME,
+        room_id=ROOM_ID,
+        thread_id=thread_id,
+        run_id=run_id,
+    )
+
+    assert _message_tuples(found) == [
+        ("user-1", "user", "parent prompt"),
+        ("reply-1", "assistant", "parent reply"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_threadstorage_get_parent_messages_w_unfinished_parent_run(
+    the_async_session,
+    unit_of_work,
+):
+    ts = agui_persistence.ThreadStorage(the_async_session)
+    async with unit_of_work():
+        thread = await ts.new_thread(
+            user_name=USER_NAME,
+            email=EMAIL,
+            room_id=ROOM_ID,
+        )
+        thread_id = await thread.awaitable_attrs.thread_id
+        (parent,) = await thread.list_runs()
+        parent_id = await _start_history_run(
+            ts,
+            thread_id=thread_id,
+            run=parent,
+            prompt_id="user-1",
+            prompt="parent prompt",
+        )
+        run = await ts.new_run(
+            user_name=USER_NAME,
+            room_id=ROOM_ID,
+            thread_id=thread_id,
+            parent_run_id=parent_id,
+        )
+    run_id = await run.awaitable_attrs.run_id
+
+    with pytest.raises(agui.ParentRunNotFinished) as exc_info:
+        await ts.get_parent_messages(
+            user_name=USER_NAME,
+            room_id=ROOM_ID,
+            thread_id=thread_id,
+            run_id=run_id,
+        )
+
+    assert exc_info.value.parent_run_id == parent_id

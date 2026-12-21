@@ -75,6 +75,17 @@ class MissingParentRun(AGUI_Exception):
         )
 
 
+class ParentRunNotFinished(AGUI_Exception):
+    status_code = 409
+
+    def __init__(self, parent_run_id: str):  # pragma: NO COVER
+        self.parent_run_id = parent_run_id
+        super().__init__(
+            f"Parent run not finished: UUID {parent_run_id}; "
+            f"its messages are not yet complete"
+        )
+
+
 class RunAlreadyStarted(AGUI_Exception):
     def __init__(
         self,
@@ -583,6 +594,17 @@ class ThreadStorage(abc.ABC):
         run_id: str,
     ) -> Run:
         """Return an existing run for a thread"""
+
+    @abc.abstractmethod
+    async def get_parent_messages(
+        self,
+        *,
+        user_name: str,
+        room_id: str,
+        thread_id: str,
+        run_id: str,
+    ) -> list[agui_core.Message]:
+        """Return the messages of an existing run's parent run"""
 
     @abc.abstractmethod
     async def add_run_input(

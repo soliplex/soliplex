@@ -12,6 +12,7 @@ from sqlalchemy import sql as sqla_sql
 from sqlalchemy.ext import asyncio as sqla_asyncio
 
 from soliplex import agui
+from soliplex.agui import parser as agui_parser
 from soliplex.agui import persistence as agui_persistence
 from soliplex.agui import schema as agui_schema
 from soliplex.agui import sse_delivery as agui_sse_delivery
@@ -723,6 +724,53 @@ class ThreadStorage(agui.ThreadStorage):
             await run.awaitable_attrs.parent
 
         return run
+
+    async def get_parent_messages(
+        self,
+        *,
+        user_name: str,
+        room_id: str,
+        thread_id: str,
+        run_id: str,
+    ) -> list[agui_core.Message]:
+        """Return the messages of the given run's parent run
+
+        Replaying the parent's input messages, then its events, yields
+        the messages.
+
+        Returns an empty list when the run has no parent.
+
+        Raises:
+
+        - 'agui.UnknownThread' / 'agui.ThreadRoomMismatch' /
+          'agui.UnknownRun' if the run cannot be found.
+
+        - 'agui.ParentRunNotFinished' if the parent run has not finished.
+        """
+        async with self.session as session:
+            run = await self._find_thread_run(
+                user_name=user_name,
+                room_id=room_id,
+                thread_id=thread_id,
+                run_id=run_id,
+                session=session,
+            )
+
+            parent = await run.awaitable_attrs.parent
+
+            if parent is None:
+                return []
+
+            if await parent.awaitable_attrs.finished is None:
+                raise agui.ParentRunNotFinished(parent.run_id)
+
+            rai = await parent.awaitable_attrs.run_agent_input
+            esp = agui_parser.EventStreamParser(rai.to_agui_model())
+
+            for event in await parent.list_events():
+                esp(event)
+
+        return esp.as_run_agent_input.messages
 
     async def add_run_input(
         self,

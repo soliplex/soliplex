@@ -1698,6 +1698,120 @@ def test_resolve_delivery(forwarded_props, profiles, expected):
 
 
 @pytest.mark.asyncio
+async def test__with_parent_messages(
+    run_input,
+    fake_async_session,
+    mock_thread_storage,
+):
+    sqla_engine = object()
+    prompt = agui_core.UserMessage(id="user-1", content="first prompt")
+    reply = agui_core.AssistantMessage(id="reply-1", content="first reply")
+    new_prompt = agui_core.UserMessage(id="user-2", content="next prompt")
+    mock_thread_storage.get_parent_messages.return_value = [prompt, reply]
+    run_input.messages = [prompt, new_prompt]  # client repeats 'user-1'
+
+    with (
+        mock.patch(
+            "soliplex.views.agui.sqla_asyncio.AsyncSession",
+            new=fake_async_session.cls,
+        ),
+        mock.patch(
+            "soliplex.views.agui.agui_persistence.ThreadStorage",
+            return_value=mock_thread_storage,
+        ),
+    ):
+        found = await agui_views._with_parent_messages(
+            run_input,
+            sqla_engine=sqla_engine,
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
+        )
+
+    assert found.messages == [prompt, reply, new_prompt]
+    assert found.thread_id == run_input.thread_id
+    assert found.run_id == run_input.run_id
+    assert run_input.messages == [prompt, new_prompt]  # not mutated
+    fake_async_session.cls.assert_called_once_with(bind=sqla_engine)
+    mock_thread_storage.get_parent_messages.assert_awaited_once_with(
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+
+
+@pytest.mark.asyncio
+async def test__with_parent_messages_wo_parent_messages(
+    run_input,
+    fake_async_session,
+    mock_thread_storage,
+):
+    mock_thread_storage.get_parent_messages.return_value = []
+    run_input.messages = [
+        agui_core.UserMessage(id="user-1", content="first prompt"),
+    ]
+
+    with (
+        mock.patch(
+            "soliplex.views.agui.sqla_asyncio.AsyncSession",
+            new=fake_async_session.cls,
+        ),
+        mock.patch(
+            "soliplex.views.agui.agui_persistence.ThreadStorage",
+            return_value=mock_thread_storage,
+        ),
+    ):
+        found = await agui_views._with_parent_messages(
+            run_input,
+            sqla_engine=object(),
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
+        )
+
+    assert found is run_input
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "grh_side_effect, expectation",
+    [
+        (UNKNOWN_THREAD, raises_httpexc(code=404, match="Unknown thread")),
+        (UNKNOWN_RUN, raises_httpexc(code=404, match="Unknown run")),
+        (
+            agui.ParentRunNotFinished(TEST_RUN_ID_STR),
+            raises_httpexc(code=409, match="Parent run not finished"),
+        ),
+    ],
+)
+async def test__with_parent_messages_w_error(
+    run_input,
+    fake_async_session,
+    mock_thread_storage,
+    grh_side_effect,
+    expectation,
+):
+    mock_thread_storage.get_parent_messages.side_effect = grh_side_effect
+
+    with (
+        mock.patch(
+            "soliplex.views.agui.sqla_asyncio.AsyncSession",
+            new=fake_async_session.cls,
+        ),
+        mock.patch(
+            "soliplex.views.agui.agui_persistence.ThreadStorage",
+            return_value=mock_thread_storage,
+        ),
+        expectation,
+    ):
+        await agui_views._with_parent_messages(
+            run_input,
+            sqla_engine=object(),
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "w_bogus_thread_id, w_bogus_run_id",
     [
@@ -1757,6 +1871,7 @@ async def test_post_room_agui_thread_id_run_id_w_bogus_ids(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("w_low_bandwidth", [False, True])
 @pytest.mark.parametrize("w_run_input_fixup", [False, True])
 @pytest.mark.parametrize(
     "ari_side_effect, expectation",
@@ -1768,6 +1883,7 @@ async def test_post_room_agui_thread_id_run_id_w_bogus_ids(
         (ALREADY_STARTED, raises_httpexc(code=400, match="already started")),
     ],
 )
+@mock.patch("soliplex.views.agui._with_parent_messages")
 @mock.patch("soliplex.views.streaming.stream_sse_with_keepalive")
 @mock.patch("soliplex.views.streaming.add_sse_event_ids")
 @mock.patch("soliplex.views.agui._resolve_delivery")
@@ -1789,6 +1905,7 @@ async def test_post_room_agui_thread_id_run_id_streaming(
     rdy,
     asei,
     sswk,
+    wpm,
     the_threads,
     test_run,
     run_input,
@@ -1798,6 +1915,7 @@ async def test_post_room_agui_thread_id_run_id_streaming(
     ari_side_effect,
     expectation,
     w_run_input_fixup,
+    w_low_bandwidth,
 ):
     USER_PROFILE = models.UserProfile(**AUTH_USER)
     agent = object()
@@ -1840,6 +1958,19 @@ async def test_post_room_agui_thread_id_run_id_streaming(
     else:
         mock_thread_storage.add_run_input.return_value = test_run
 
+    history_input = run_input.model_copy(
+        update={
+            "messages": [
+                agui_core.UserMessage(id="user-1", content="prompt"),
+            ],
+        },
+    )
+    wpm.return_value = history_input
+    if w_low_bandwidth:
+        base_run_input = history_input
+    else:
+        base_run_input = run_input
+
     fixed_up_fp = object()
     fixed_up = agui_core.RunAgentInput(
         thread_id=TEST_THREAD_ID_STR,
@@ -1858,7 +1989,7 @@ async def test_post_room_agui_thread_id_run_id_streaming(
         patched_run_input_fixups.append(faux_run_input_fixup)
         exp_run_input = fixed_up
     else:
-        exp_run_input = run_input
+        exp_run_input = base_run_input
 
     aga.from_request = mock.AsyncMock()
     exp_adapter = aga.from_request.return_value
@@ -1883,11 +2014,22 @@ async def test_post_room_agui_thread_id_run_id_streaming(
             room_id=TEST_ROOM_ID,
             thread_id=TEST_THREAD_ID_UUID,
             run_id=TEST_RUN_ID_UUID,
+            low_bandwidth=w_low_bandwidth,
             the_installation=the_installation,
             the_room_authz=the_room_authz,
             the_user_claims=THE_USER_CLAIMS,
             the_logger=the_logger,
         )
+
+    if w_low_bandwidth:
+        wpm.assert_awaited_once_with(
+            run_input,
+            sqla_engine=sqla_engine,
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
+        )
+    else:
+        wpm.assert_not_awaited()
 
     if expected is None:
         assert found is frsr.return_value
@@ -1959,7 +2101,7 @@ async def test_post_room_agui_thread_id_run_id_streaming(
         the_installation.get_agent_deps_for_room.assert_called_once_with(
             room_id=TEST_ROOM_ID,
             user=USER_PROFILE,
-            run_agent_input=run_input,  # called before fixups
+            run_agent_input=base_run_input,  # called before fixups
             thread_persistence_engine=request.state.threads_engine,
             the_logger=the_logger,
         )
@@ -1998,7 +2140,7 @@ async def test_post_room_agui_thread_id_run_id_streaming(
                 the_installation.get_room_config.return_value,
             )
             faux_run_input_fixup.assert_called_once_with(
-                run_input=run_input,
+                run_input=base_run_input,
                 request=request,
                 agent_deps=exp_deps,
             )
