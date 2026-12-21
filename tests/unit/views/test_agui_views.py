@@ -1313,8 +1313,16 @@ async def test_drive_llm_stream(
     )
     error_event = agui_core.events.RunErrorEvent(message="test error")
 
-    if w_finish_error:
-        fr.side_effect = sqla_exc.SQLAlchemyError("finish error")
+    finish_error = sqla_exc.SQLAlchemyError("finish error")
+    queued_at_finish = []
+
+    async def _record_finish(*args, **kwargs):
+        queued_at_finish.append(event_queue.qsize())
+
+        if w_finish_error:
+            raise finish_error
+
+    fr.side_effect = _record_finish
 
     async def event_iter():
         for i_event in range(w_event_count):
@@ -1348,6 +1356,9 @@ async def test_drive_llm_stream(
         thread_id=TEST_THREAD_ID_STR,
         run_id=TEST_RUN_ID_STR,
     )
+
+    # The terminal event waits until the run is marked finished.
+    assert queued_at_finish == [w_event_count]
 
     assert event_queue.qsize() == len(expected) + 1
 
@@ -1424,6 +1435,51 @@ async def test_drive_llm_stream(
         )
     else:
         maybe_apply_labels.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@mock.patch("soliplex.views.agui.titles.maybe_generate_title")
+@mock.patch("soliplex.agui.persistence.finish_run")
+@mock.patch("soliplex.agui.persistence.save_single_event")
+@mock.patch("soliplex.views.agui.logfire")
+async def test_drive_llm_stream_w_event_after_terminal(
+    logfire,
+    sse,
+    fr,
+    maybe_gen_title,
+):
+    event_queue = asyncio.Queue()
+    before = agui_core.events.RawEvent(event="before")
+    terminal = agui_core.events.RunFinishedEvent(
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+    after = agui_core.events.RawEvent(event="after")
+    queued_at_finish = []
+
+    async def _record_finish(*args, **kwargs):
+        queued_at_finish.append(event_queue.qsize())
+
+    fr.side_effect = _record_finish
+
+    async def event_iter():
+        yield before
+        yield terminal
+        yield after
+
+    await agui_views.drive_llm_stream(
+        event_iter(),
+        sqla_engine=mock.AsyncMock(spec_set=()),
+        event_queue=event_queue,
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+
+    assert queued_at_finish == [1]
+    found = [event_queue.get_nowait() for _ in range(event_queue.qsize())]
+    assert found == [before, terminal, after, None]
 
 
 @pytest.mark.asyncio

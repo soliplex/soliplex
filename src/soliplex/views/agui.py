@@ -827,6 +827,10 @@ async def drive_llm_stream(
 
     Events are pushed to the queue (for the live SSE client) and
     saved to the database incrementally (for reconnect).
+
+    The run's terminal event, and any event after it, reach the queue
+    only once the run is marked finished, so that a client reacting to
+    that event finds the run finished.
     """
     with logfire.span(
         "AG-UI event stream: {room_id}/{thread_id}/{run_id}",
@@ -838,10 +842,19 @@ async def drive_llm_stream(
         error_message = None
         status = None
         event_index = 0
+        held_events = []
         try:
             async for event in llm_stream:
                 event_list.append(event)
-                await event_queue.put(event)
+
+                if (
+                    held_events
+                    or event.type in agui_sse_delivery.TERMINAL_EVENT_TYPES
+                ):
+                    held_events.append(event)
+                else:
+                    await event_queue.put(event)
+
                 try:
                     await agui_persistence.save_single_event(
                         sqla_engine,
@@ -860,8 +873,6 @@ async def drive_llm_stream(
 
                 event_index += 1
         finally:
-            await event_queue.put(None)  # sentinel
-
             try:
                 await agui_persistence.finish_run(
                     sqla_engine,
@@ -876,6 +887,11 @@ async def drive_llm_stream(
                     error_message=str(sa_exc),
                 )
                 raise
+            finally:
+                for held_event in held_events:
+                    await event_queue.put(held_event)
+
+                await event_queue.put(None)  # sentinel
 
             if event_list:
                 last = event_list[-1]
