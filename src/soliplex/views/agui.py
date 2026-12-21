@@ -1068,10 +1068,11 @@ async def _with_parent_messages(
     user_name: str,
     room_id: str,
 ) -> agui_core.RunAgentInput:
-    """Return a copy of 'run_input' with its parent's messages prepended
+    """Return 'run_input', with its parent's messages prepended if missing
 
-    Messages in 'run_input' whose IDs are already among the parent's
-    messages are dropped.
+    If any message in 'run_input' is among the parent's messages, the
+    client sent its history:  return 'run_input' unchanged.  Otherwise,
+    return a copy with the parent's messages prepended.
 
     Raises:
 
@@ -1094,16 +1095,13 @@ async def _with_parent_messages(
             detail=exc.args,
         ) from None
 
-    if parent_messages:
-        seen_ids = {message.id for message in parent_messages}
-        new_messages = [
-            message
-            for message in run_input.messages
-            if message.id not in seen_ids
-        ]
+    parent_ids = {message.id for message in parent_messages}
 
+    if parent_ids and parent_ids.isdisjoint(
+        message.id for message in run_input.messages
+    ):
         run_input = run_input.model_copy(
-            update={"messages": parent_messages + new_messages},
+            update={"messages": parent_messages + run_input.messages},
         )
 
     return run_input
@@ -1127,8 +1125,8 @@ async def post_room_agui_thread_id_run_id(
     Stream AGUI events in the response.
 
     If the 'low_bandwidth' query parameter is set, the request body
-    carries only the run's new messages:  the handler prepends the
-    parent run's messages, rebuilt from its stored input and events.
+    may carry only the run's new messages:  if so, the handler prepends
+    the parent run's messages, rebuilt from its stored input and events.
 
     If the request includes a ``Last-Event-ID`` header, the handler
     reconnects to an existing (possibly still in-progress) run by

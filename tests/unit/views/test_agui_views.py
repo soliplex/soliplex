@@ -1764,7 +1764,7 @@ async def test__with_parent_messages(
     reply = agui_core.AssistantMessage(id="reply-1", content="first reply")
     new_prompt = agui_core.UserMessage(id="user-2", content="next prompt")
     mock_thread_storage.get_parent_messages.return_value = [prompt, reply]
-    run_input.messages = [prompt, new_prompt]  # client repeats 'user-1'
+    run_input.messages = [new_prompt]
 
     with (
         mock.patch(
@@ -1786,7 +1786,7 @@ async def test__with_parent_messages(
     assert found.messages == [prompt, reply, new_prompt]
     assert found.thread_id == run_input.thread_id
     assert found.run_id == run_input.run_id
-    assert run_input.messages == [prompt, new_prompt]  # not mutated
+    assert run_input.messages == [new_prompt]  # not mutated
     fake_async_session.cls.assert_called_once_with(bind=sqla_engine)
     mock_thread_storage.get_parent_messages.assert_awaited_once_with(
         user_name=USER_NAME,
@@ -1794,6 +1794,43 @@ async def test__with_parent_messages(
         thread_id=TEST_THREAD_ID_STR,
         run_id=TEST_RUN_ID_STR,
     )
+
+
+@pytest.mark.asyncio
+async def test__with_parent_messages_w_client_history(
+    run_input,
+    fake_async_session,
+    mock_thread_storage,
+):
+    prompt = agui_core.UserMessage(id="user-1", content="first prompt")
+    reply = agui_core.AssistantMessage(id="reply-1", content="first reply")
+    client_reply = agui_core.AssistantMessage(
+        id="reply-1",
+        content="client's copy",
+    )
+    new_prompt = agui_core.UserMessage(id="user-2", content="next prompt")
+    mock_thread_storage.get_parent_messages.return_value = [prompt, reply]
+    run_input.messages = [prompt, client_reply, new_prompt]
+
+    with (
+        mock.patch(
+            "soliplex.views.agui.sqla_asyncio.AsyncSession",
+            new=fake_async_session.cls,
+        ),
+        mock.patch(
+            "soliplex.views.agui.agui_persistence.ThreadStorage",
+            return_value=mock_thread_storage,
+        ),
+    ):
+        found = await agui_views._with_parent_messages(
+            run_input,
+            sqla_engine=object(),
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
+        )
+
+    assert found is run_input
+    assert found.messages == [prompt, client_reply, new_prompt]
 
 
 @pytest.mark.asyncio
