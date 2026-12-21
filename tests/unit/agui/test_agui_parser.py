@@ -1179,6 +1179,158 @@ def test_esp_call_w_activity_message_snapshot(
     check_log(event)
 
 
+#
+#   Reasoning events
+#
+
+
+ENCRYPTED_VALUE = "opaque-value"
+
+
+def _encrypted_value_event(subtype, entity_id):
+    return agui_core.ReasoningEncryptedValueEvent(
+        subtype=subtype,
+        entity_id=entity_id,
+        encrypted_value=ENCRYPTED_VALUE,
+    )
+
+
+def _encrypted_values(esp):
+    """Map each entity carrying an encrypted value to that value"""
+    found = {
+        ("message", message.id): message.encrypted_value
+        for message in esp.messages
+        if getattr(message, "encrypted_value", None) is not None
+    }
+
+    for tool_call, _ in esp.active_tool_calls.values():
+        if tool_call.encrypted_value is not None:
+            found["tool-call", tool_call.id] = tool_call.encrypted_value
+
+    return found
+
+
+@pytest.mark.parametrize(
+    "status, event, expectation",
+    [
+        (
+            INITIALIZED,
+            _encrypted_value_event("tool-call", TOOL_CALL_ID),
+            not_running,
+        ),
+        (
+            RUNNING,
+            _encrypted_value_event("tool-call", TOOL_CALL_ID),
+            no_error({("tool-call", TOOL_CALL_ID): ENCRYPTED_VALUE}),
+        ),
+        (  # not an open tool call:  dropped
+            RUNNING,
+            _encrypted_value_event("tool-call", "nonesuch"),
+            no_error({}),
+        ),
+        (
+            RUNNING,
+            _encrypted_value_event("message", TOOL_CALL_RESULT_MESSAGE_ID),
+            no_error(
+                {("message", TOOL_CALL_RESULT_MESSAGE_ID): ENCRYPTED_VALUE},
+            ),
+        ),
+        (  # an activity message cannot carry a value:  dropped
+            RUNNING,
+            _encrypted_value_event("message", ACTIVITY_MESSAGE_ID),
+            no_error({}),
+        ),
+        (  # not a message in the history:  dropped
+            RUNNING,
+            _encrypted_value_event("message", "nonesuch"),
+            no_error({}),
+        ),
+    ],
+)
+def test_esp_call_w_reasoning_encrypted_value(
+    event_kept,
+    status,
+    event,
+    expectation,
+):
+    kw, check_log = event_kept
+    esp_messages = [
+        TOOL_CALL_RESULT_MESSAGE.model_copy(deep=True),
+        ACTIVITY_MESSAGE.model_copy(deep=True),
+    ]
+    esp = agui_parser.EventStreamParser(
+        run_status=status,
+        messages=esp_messages,
+        messages_by_id={msg.id: msg for msg in esp_messages},
+        active_tool_calls={TOOL_CALL_ID: (TOOL_CALL.model_copy(), None)},
+        **kw,
+    )
+
+    with expectation as expected:
+        esp(event)
+
+    if isinstance(expected, dict):
+        assert _encrypted_values(esp) == expected
+
+    check_log(event)
+
+
+@pytest.mark.anyio
+async def test_esp_parse_stream_w_encrypted_values():
+    tool_call_value = "tool-kind-value"
+    result_value = "outcome-value"
+    events = [
+        TEST_RUN_STARTED_EVENT,
+        agui_core.TextMessageStartEvent(
+            message_id=TOOL_CALL_PARENT_MESSAGE_ID,
+            role="assistant",
+        ),
+        agui_core.TextMessageEndEvent(
+            message_id=TOOL_CALL_PARENT_MESSAGE_ID,
+        ),
+        agui_core.ToolCallStartEvent(
+            tool_call_id=TOOL_CALL_ID,
+            tool_call_name=TOOL_CALL_NAME,
+            parent_message_id=TOOL_CALL_PARENT_MESSAGE_ID,
+        ),
+        agui_core.ReasoningEncryptedValueEvent(
+            subtype="tool-call",
+            entity_id=TOOL_CALL_ID,
+            encrypted_value=tool_call_value,
+        ),
+        agui_core.ToolCallArgsEvent(tool_call_id=TOOL_CALL_ID, delta="{}"),
+        agui_core.ToolCallEndEvent(tool_call_id=TOOL_CALL_ID),
+        agui_core.ToolCallResultEvent(
+            message_id=TOOL_CALL_RESULT_MESSAGE_ID,
+            tool_call_id=TOOL_CALL_ID,
+            content=TOOL_CALL_RESULT_TEXT,
+        ),
+        agui_core.ReasoningEncryptedValueEvent(
+            subtype="message",
+            entity_id=TOOL_CALL_RESULT_MESSAGE_ID,
+            encrypted_value=result_value,
+        ),
+        TEST_RUN_FINISHED_EVENT,
+    ]
+
+    async def stream() -> agui_parser.AGUI_EventIterator:
+        for event in events:
+            yield event
+
+    esp = agui_parser.EventStreamParser(
+        W_PROMPT_AGUI_RUN_INPUT.model_copy(deep=True),
+    )
+
+    _ = [event async for event in esp.parse_stream(stream())]
+
+    *_, assistant, tool_result = esp.as_run_agent_input.messages
+    (tool_call,) = assistant.tool_calls
+    assert tool_call.id == TOOL_CALL_ID
+    assert tool_call.encrypted_value == tool_call_value
+    assert tool_result.id == TOOL_CALL_RESULT_MESSAGE_ID
+    assert tool_result.encrypted_value == result_value
+
+
 @pytest.mark.parametrize(
     "event",
     [
