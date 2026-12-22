@@ -1271,19 +1271,57 @@ def test_parse_last_event_id(header, expected):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("w_event_count", [0, 1, 10])
 @pytest.mark.parametrize(
-    "w_finish_error, finish_expectation",
+    "sse_side_effect, expected",
     [
-        (False, contextlib.nullcontext()),
-        (True, pytest.raises(sqla_exc.SQLAlchemyError)),
+        (None, True),
+        (sqla_exc.SQLAlchemyError("db write failed"), False),
     ],
 )
+@mock.patch("soliplex.agui.persistence.save_single_event")
+@mock.patch("soliplex.views.agui.logfire")
+async def test__save_event(logfire, sse, sse_side_effect, expected):
+    sse.side_effect = sse_side_effect
+    sqla_engine = object()
+    event = agui_core.events.RawEvent(event="test")
+
+    found = await agui_views._save_event(
+        sqla_engine,
+        event,
+        3,
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+
+    assert found is expected
+    sse.assert_awaited_once_with(
+        sqla_engine,
+        event=event,
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+    if expected:
+        logfire.error.assert_not_called()
+    else:
+        logfire.error.assert_called_once_with(
+            "Error saving event {event_index}: {error_message}",
+            event_index=3,
+            error_message="db write failed",
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("w_event_count", [0, 1, 10])
 @pytest.mark.parametrize("w_finished_error", [None, "finished", "error"])
 @pytest.mark.parametrize("w_label_config", [False, True])
 @pytest.mark.parametrize("w_title_config", [False, True])
 @mock.patch("soliplex.views.agui.labels.maybe_apply_labels")
 @mock.patch("soliplex.views.agui.titles.maybe_generate_title")
+@mock.patch("soliplex.agui.persistence.index_run_text")
 @mock.patch("soliplex.agui.persistence.finish_run")
 @mock.patch("soliplex.agui.persistence.save_single_event")
 @mock.patch("soliplex.views.agui.logfire")
@@ -1291,30 +1329,30 @@ async def test_drive_llm_stream(
     logfire,
     sse,
     fr,
+    irt,
     maybe_gen_title,
     maybe_apply_labels,
     w_title_config,
     w_label_config,
     w_finished_error,
-    w_finish_error,
-    finish_expectation,
     w_event_count,
 ):
     sqla_engine = mock.AsyncMock(spec_set=())
     event_queue = asyncio.Queue()
-
     title_agent_config = mock.MagicMock() if w_title_config else None
     label_agent_config = mock.MagicMock() if w_label_config else None
     messages = [mock.MagicMock()]
-
     finished_event = agui_core.events.RunFinishedEvent(
         thread_id=TEST_THREAD_ID_STR,
         run_id=TEST_RUN_ID_STR,
     )
     error_event = agui_core.events.RunErrorEvent(message="test error")
+    queued_at_save = []
 
-    if w_finish_error:
-        fr.side_effect = sqla_exc.SQLAlchemyError("finish error")
+    async def _record_save(*args, event, **kwargs):
+        queued_at_save.append(event_queue.qsize())
+
+    sse.side_effect = _record_save
 
     async def event_iter():
         for i_event in range(w_event_count):
@@ -1328,19 +1366,18 @@ async def test_drive_llm_stream(
 
     expected = [event async for event in event_iter()]
 
-    with finish_expectation as finish_expected:
-        await agui_views.drive_llm_stream(
-            event_iter(),
-            sqla_engine=sqla_engine,
-            event_queue=event_queue,
-            user_name=USER_NAME,
-            room_id=TEST_ROOM_ID,
-            thread_id=TEST_THREAD_ID_STR,
-            run_id=TEST_RUN_ID_STR,
-            title_agent_config=title_agent_config,
-            messages=messages,
-            label_agent_config=label_agent_config,
-        )
+    await agui_views.drive_llm_stream(
+        event_iter(),
+        sqla_engine=sqla_engine,
+        event_queue=event_queue,
+        title_agent_config=title_agent_config,
+        messages=messages,
+        label_agent_config=label_agent_config,
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
 
     logfire.span.assert_called_once_with(
         "AG-UI event stream: {room_id}/{thread_id}/{run_id}",
@@ -1348,58 +1385,61 @@ async def test_drive_llm_stream(
         thread_id=TEST_THREAD_ID_STR,
         run_id=TEST_RUN_ID_STR,
     )
+    found = [event_queue.get_nowait() for _ in range(event_queue.qsize())]
+    assert found == expected + [None]  # sentinel
+    assert sse.call_args_list == [
+        mock.call(
+            sqla_engine,
+            event=exp_event,
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
+            thread_id=TEST_THREAD_ID_STR,
+            run_id=TEST_RUN_ID_STR,
+        )
+        for exp_event in expected
+    ]
+    # Each event is queued before it is saved, except a terminal event,
+    # which is queued only after its save has marked the run finished.
+    assert queued_at_save == list(range(1, w_event_count + 1)) + (
+        [w_event_count] if w_finished_error is not None else []
+    )
 
-    assert event_queue.qsize() == len(expected) + 1
-
-    for expected_event in expected:
-        found_event = await event_queue.get()
-        assert found_event == expected_event
-
-    assert await event_queue.get() is None  # sentinel
-
-    # Each event should have been saved incrementally
-    for sse_call, exp_event in zip(sse.call_args_list, expected, strict=True):
-        assert sse_call == mock.call(
+    if w_finished_error is None:
+        fr.assert_awaited_once_with(
             sqla_engine,
             user_name=USER_NAME,
             room_id=TEST_ROOM_ID,
             thread_id=TEST_THREAD_ID_STR,
             run_id=TEST_RUN_ID_STR,
-            event=exp_event,
         )
-
-    fr.assert_called_once_with(
-        sqla_engine,
-        user_name=USER_NAME,
-        room_id=TEST_ROOM_ID,
-        thread_id=TEST_THREAD_ID_STR,
-        run_id=TEST_RUN_ID_STR,
-    )
-
-    if finish_expected is None:
-        if len(expected) == 0:
-            logfire.info.assert_called_once_with(
-                "Stream status: {status}",
-                status="EMPTY",
-            )
-        elif w_finished_error == "finished":
-            logfire.info.assert_called_once_with(
-                "Stream status: {status}",
-                status="FINISHED",
-            )
-        elif w_finished_error == "error":
-            logfire.error.assert_called_once_with(
-                "Stream error: {error_message}",
-                error_message="test error",
-            )
-
+        irt.assert_not_awaited()
     else:
-        logfire.error.assert_called_once_with(
-            "Error finishing run: {error_message}",
-            error_message="finish error",
+        fr.assert_not_awaited()
+        irt.assert_awaited_once_with(
+            sqla_engine,
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
+            thread_id=TEST_THREAD_ID_STR,
+            run_id=TEST_RUN_ID_STR,
         )
 
-    finished = finish_expected is None and w_finished_error == "finished"
+    if len(expected) == 0:
+        logfire.info.assert_called_once_with(
+            "Stream status: {status}",
+            status="EMPTY",
+        )
+    elif w_finished_error == "finished":
+        logfire.info.assert_called_once_with(
+            "Stream status: {status}",
+            status="FINISHED",
+        )
+    elif w_finished_error == "error":
+        logfire.error.assert_called_once_with(
+            "Stream error: {error_message}",
+            error_message="test error",
+        )
+
+    finished = w_finished_error == "finished"
     run_kwargs = dict(
         threads_engine=sqla_engine,
         room_id=TEST_ROOM_ID,
@@ -1427,26 +1467,71 @@ async def test_drive_llm_stream(
 
 
 @pytest.mark.asyncio
-@mock.patch("soliplex.views.agui.titles.maybe_generate_title")
+@mock.patch("soliplex.agui.persistence.index_run_text")
 @mock.patch("soliplex.agui.persistence.finish_run")
 @mock.patch("soliplex.agui.persistence.save_single_event")
 @mock.patch("soliplex.views.agui.logfire")
-async def test_drive_llm_stream_save_event_error(
-    logfire,
-    sse,
-    fr,
-    maybe_gen_title,
-):
-    """save_single_event errors are logged but don't stop the stream."""
-    sse.side_effect = sqla_exc.SQLAlchemyError("db write failed")
-    sqla_engine = mock.AsyncMock(spec_set=())
+async def test_drive_llm_stream_w_finish_error(logfire, sse, fr, irt):
+    """A stream without a terminal event still ends when 'finish_run' fails"""
+    finish_error = sqla_exc.SQLAlchemyError("finish error")
+    fr.side_effect = finish_error
     event_queue = asyncio.Queue()
+    event = agui_core.events.RawEvent(event="only")
 
     async def event_iter():
-        yield agui_core.events.RunFinishedEvent(
+        yield event
+
+    with pytest.raises(sqla_exc.SQLAlchemyError):
+        await agui_views.drive_llm_stream(
+            event_iter(),
+            sqla_engine=mock.AsyncMock(spec_set=()),
+            event_queue=event_queue,
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
             thread_id=TEST_THREAD_ID_STR,
             run_id=TEST_RUN_ID_STR,
         )
+
+    found = [event_queue.get_nowait() for _ in range(event_queue.qsize())]
+    assert found == [event, None]
+    logfire.error.assert_called_once_with(
+        "Error finishing run: {error_message}",
+        error_message="finish error",
+    )
+    irt.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@mock.patch("soliplex.agui.persistence.index_run_text")
+@mock.patch("soliplex.agui.persistence.finish_run")
+@mock.patch("soliplex.agui.persistence.save_single_event")
+@mock.patch("soliplex.views.agui.logfire")
+async def test_drive_llm_stream_w_terminal_save_error(logfire, sse, fr, irt):
+    """A terminal event whose save fails waits for 'finish_run'"""
+    sqla_engine = mock.AsyncMock(spec_set=())
+    event_queue = asyncio.Queue()
+    before = agui_core.events.RawEvent(event="before")
+    terminal = agui_core.events.RunFinishedEvent(
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+    save_error = sqla_exc.SQLAlchemyError("db write failed")
+
+    async def _fail_terminal(*args, event, **kwargs):
+        if event is terminal:
+            raise save_error
+
+    sse.side_effect = _fail_terminal
+    queued_at_finish = []
+
+    async def _record_finish(*args, **kwargs):
+        queued_at_finish.append(event_queue.qsize())
+
+    fr.side_effect = _record_finish
+
+    async def event_iter():
+        yield before
+        yield terminal
 
     await agui_views.drive_llm_stream(
         event_iter(),
@@ -1458,13 +1543,69 @@ async def test_drive_llm_stream_save_event_error(
         run_id=TEST_RUN_ID_STR,
     )
 
-    # Event still queued despite save error
-    assert event_queue.qsize() == 2  # event + sentinel
+    assert queued_at_finish == [1]
+    found = [event_queue.get_nowait() for _ in range(event_queue.qsize())]
+    assert found == [before, terminal, None]
+    fr.assert_awaited_once_with(
+        sqla_engine,
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+    irt.assert_not_awaited()  # 'finish_run' indexes for itself
+
+
+@pytest.mark.asyncio
+@mock.patch("soliplex.views.agui.titles.maybe_generate_title")
+@mock.patch("soliplex.agui.persistence.index_run_text")
+@mock.patch("soliplex.agui.persistence.finish_run")
+@mock.patch("soliplex.agui.persistence.save_single_event")
+@mock.patch("soliplex.views.agui.logfire")
+async def test_drive_llm_stream_save_event_error(
+    logfire,
+    sse,
+    fr,
+    irt,
+    maybe_gen_title,
+):
+    """A failed save of a non-terminal event is logged; the stream goes on"""
+    event_queue = asyncio.Queue()
+    raw = agui_core.events.RawEvent(event="raw")
+    terminal = agui_core.events.RunFinishedEvent(
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+    save_error = sqla_exc.SQLAlchemyError("db write failed")
+
+    async def _fail_raw(*args, event, **kwargs):
+        if event is raw:
+            raise save_error
+
+    sse.side_effect = _fail_raw
+
+    async def event_iter():
+        yield raw
+        yield terminal
+
+    await agui_views.drive_llm_stream(
+        event_iter(),
+        sqla_engine=mock.AsyncMock(spec_set=()),
+        event_queue=event_queue,
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+
+    found = [event_queue.get_nowait() for _ in range(event_queue.qsize())]
+    assert found == [raw, terminal, None]
     logfire.error.assert_any_call(
         "Error saving event {event_index}: {error_message}",
         event_index=0,
         error_message="db write failed",
     )
+    fr.assert_not_awaited()  # the terminal save marked the run finished
 
 
 @pytest.mark.asyncio
@@ -1698,6 +1839,153 @@ def test_resolve_delivery(forwarded_props, profiles, expected):
 
 
 @pytest.mark.asyncio
+async def test__with_parent_messages(
+    run_input,
+    fake_async_session,
+    mock_thread_storage,
+):
+    sqla_engine = object()
+    prompt = agui_core.UserMessage(id="user-1", content="first prompt")
+    reply = agui_core.AssistantMessage(id="reply-1", content="first reply")
+    new_prompt = agui_core.UserMessage(id="user-2", content="next prompt")
+    mock_thread_storage.get_parent_messages.return_value = [prompt, reply]
+    run_input.messages = [new_prompt]
+
+    with (
+        mock.patch(
+            "soliplex.views.agui.sqla_asyncio.AsyncSession",
+            new=fake_async_session.cls,
+        ),
+        mock.patch(
+            "soliplex.views.agui.agui_persistence.ThreadStorage",
+            return_value=mock_thread_storage,
+        ),
+    ):
+        found = await agui_views._with_parent_messages(
+            run_input,
+            sqla_engine=sqla_engine,
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
+        )
+
+    assert found.messages == [prompt, reply, new_prompt]
+    assert found.thread_id == run_input.thread_id
+    assert found.run_id == run_input.run_id
+    assert run_input.messages == [new_prompt]  # not mutated
+    fake_async_session.cls.assert_called_once_with(bind=sqla_engine)
+    mock_thread_storage.get_parent_messages.assert_awaited_once_with(
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+
+
+@pytest.mark.asyncio
+async def test__with_parent_messages_w_client_history(
+    run_input,
+    fake_async_session,
+    mock_thread_storage,
+):
+    prompt = agui_core.UserMessage(id="user-1", content="first prompt")
+    reply = agui_core.AssistantMessage(id="reply-1", content="first reply")
+    client_reply = agui_core.AssistantMessage(
+        id="reply-1",
+        content="client's copy",
+    )
+    new_prompt = agui_core.UserMessage(id="user-2", content="next prompt")
+    mock_thread_storage.get_parent_messages.return_value = [prompt, reply]
+    run_input.messages = [prompt, client_reply, new_prompt]
+
+    with (
+        mock.patch(
+            "soliplex.views.agui.sqla_asyncio.AsyncSession",
+            new=fake_async_session.cls,
+        ),
+        mock.patch(
+            "soliplex.views.agui.agui_persistence.ThreadStorage",
+            return_value=mock_thread_storage,
+        ),
+    ):
+        found = await agui_views._with_parent_messages(
+            run_input,
+            sqla_engine=object(),
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
+        )
+
+    assert found is run_input
+    assert found.messages == [prompt, client_reply, new_prompt]
+
+
+@pytest.mark.asyncio
+async def test__with_parent_messages_wo_parent_messages(
+    run_input,
+    fake_async_session,
+    mock_thread_storage,
+):
+    mock_thread_storage.get_parent_messages.return_value = []
+    run_input.messages = [
+        agui_core.UserMessage(id="user-1", content="first prompt"),
+    ]
+
+    with (
+        mock.patch(
+            "soliplex.views.agui.sqla_asyncio.AsyncSession",
+            new=fake_async_session.cls,
+        ),
+        mock.patch(
+            "soliplex.views.agui.agui_persistence.ThreadStorage",
+            return_value=mock_thread_storage,
+        ),
+    ):
+        found = await agui_views._with_parent_messages(
+            run_input,
+            sqla_engine=object(),
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
+        )
+
+    assert found is run_input
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "grh_side_effect, expectation",
+    [
+        (UNKNOWN_THREAD, raises_httpexc(code=404, match="Unknown thread")),
+        (UNKNOWN_RUN, raises_httpexc(code=404, match="Unknown run")),
+    ],
+)
+async def test__with_parent_messages_w_error(
+    run_input,
+    fake_async_session,
+    mock_thread_storage,
+    grh_side_effect,
+    expectation,
+):
+    mock_thread_storage.get_parent_messages.side_effect = grh_side_effect
+
+    with (
+        mock.patch(
+            "soliplex.views.agui.sqla_asyncio.AsyncSession",
+            new=fake_async_session.cls,
+        ),
+        mock.patch(
+            "soliplex.views.agui.agui_persistence.ThreadStorage",
+            return_value=mock_thread_storage,
+        ),
+        expectation,
+    ):
+        await agui_views._with_parent_messages(
+            run_input,
+            sqla_engine=object(),
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "w_bogus_thread_id, w_bogus_run_id",
     [
@@ -1768,6 +2056,7 @@ async def test_post_room_agui_thread_id_run_id_w_bogus_ids(
         (ALREADY_STARTED, raises_httpexc(code=400, match="already started")),
     ],
 )
+@mock.patch("soliplex.views.agui._with_parent_messages")
 @mock.patch("soliplex.views.streaming.stream_sse_with_keepalive")
 @mock.patch("soliplex.views.streaming.add_sse_event_ids")
 @mock.patch("soliplex.views.agui._resolve_delivery")
@@ -1789,6 +2078,7 @@ async def test_post_room_agui_thread_id_run_id_streaming(
     rdy,
     asei,
     sswk,
+    wpm,
     the_threads,
     test_run,
     run_input,
@@ -1840,6 +2130,15 @@ async def test_post_room_agui_thread_id_run_id_streaming(
     else:
         mock_thread_storage.add_run_input.return_value = test_run
 
+    history_input = run_input.model_copy(
+        update={
+            "messages": [
+                agui_core.UserMessage(id="user-1", content="prompt"),
+            ],
+        },
+    )
+    wpm.return_value = history_input
+
     fixed_up_fp = object()
     fixed_up = agui_core.RunAgentInput(
         thread_id=TEST_THREAD_ID_STR,
@@ -1858,7 +2157,7 @@ async def test_post_room_agui_thread_id_run_id_streaming(
         patched_run_input_fixups.append(faux_run_input_fixup)
         exp_run_input = fixed_up
     else:
-        exp_run_input = run_input
+        exp_run_input = history_input
 
     aga.from_request = mock.AsyncMock()
     exp_adapter = aga.from_request.return_value
@@ -1888,6 +2187,13 @@ async def test_post_room_agui_thread_id_run_id_streaming(
             the_user_claims=THE_USER_CLAIMS,
             the_logger=the_logger,
         )
+
+    wpm.assert_awaited_once_with(
+        run_input,
+        sqla_engine=sqla_engine,
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+    )
 
     if expected is None:
         assert found is frsr.return_value
@@ -1959,7 +2265,7 @@ async def test_post_room_agui_thread_id_run_id_streaming(
         the_installation.get_agent_deps_for_room.assert_called_once_with(
             room_id=TEST_ROOM_ID,
             user=USER_PROFILE,
-            run_agent_input=run_input,  # called before fixups
+            run_agent_input=history_input,  # called before fixups
             thread_persistence_engine=request.state.threads_engine,
             the_logger=the_logger,
         )
@@ -1998,7 +2304,7 @@ async def test_post_room_agui_thread_id_run_id_streaming(
                 the_installation.get_room_config.return_value,
             )
             faux_run_input_fixup.assert_called_once_with(
-                run_input=run_input,
+                run_input=history_input,
                 request=request,
                 agent_deps=exp_deps,
             )

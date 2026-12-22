@@ -283,3 +283,114 @@ def test_post_rooms_roomid_agui_threadid_w_parent_run_id(client_no_llm):
     )
 
     assert response.status_code == 400
+
+
+def _stream_run(client, room_id, thread_id, run_id, messages):
+    """POST a run with 'messages', returning its streamed events' JSON"""
+    run_request = {
+        "thread_id": thread_id,
+        "run_id": run_id,
+        "state": None,
+        "messages": messages,
+        "context": [],
+        "tools": [],
+        "forwarded_props": None,
+    }
+
+    with client.stream(
+        method="POST",
+        url=f"/api/v1/rooms/{room_id}/agui/{thread_id}/{run_id}",
+        json=run_request,
+    ) as response:
+        assert response.status_code == 200
+        return [event_json for _, event_json in _parse_sse_stream(response)]
+
+
+def _replay_run_messages(run_json):
+    """Rebuild a run's messages from its stored input and events"""
+    esp = agui_parser.EventStreamParser(
+        agui_core.RunAgentInput.model_validate(run_json["run_input"]),
+    )
+
+    for event_json in run_json["events"]:
+        esp(agui_parser.agui_event_from_json(event_json))
+
+    return esp.as_run_agent_input.messages
+
+
+@pytest.mark.parametrize("w_full_history", [False, True])
+def test_post_rooms_roomid_agui_threadid_runid_w_parent_messages(
+    client_no_llm,
+    w_full_history,
+):
+    """A run gets its parent run's messages from the server when missing
+
+    A client sending only its new message, and one sending its full
+    history, leave the same run input stored.
+    """
+    room_id = "faux"
+    response = client_no_llm.post(f"/api/v1/rooms/{room_id}/agui", json={})
+    assert response.status_code == 200
+    thread_id = response.json()["thread_id"]
+    (parent_run_id,) = response.json()["runs"]
+    first_prompt = {
+        "id": str(uuid.uuid4()),
+        "role": "user",
+        "content": IDENTITY_QUERY,
+    }
+    parent_events = _stream_run(
+        client_no_llm,
+        room_id,
+        thread_id,
+        parent_run_id,
+        [first_prompt],
+    )
+    assert parent_events[-1]["type"] == "RUN_FINISHED"
+    # No sleep:  the parent run must be finished by the time the client
+    # sees its stream end.
+    response = client_no_llm.post(
+        f"/api/v1/rooms/{room_id}/agui/{thread_id}",
+        json={"parent_run_id": parent_run_id},
+    )
+    assert response.status_code == 200
+    run_id = response.json()["run_id"]
+    response = client_no_llm.get(
+        f"/api/v1/rooms/{room_id}/agui/{thread_id}/{parent_run_id}",
+    )
+    assert response.status_code == 200
+    parent_messages = _replay_run_messages(response.json())
+    new_prompt = {
+        "id": str(uuid.uuid4()),
+        "role": "user",
+        "content": IDENTITY_QUERY,
+    }
+    if w_full_history:
+        messages = [
+            message.model_dump(mode="json", by_alias=True, exclude_none=True)
+            for message in parent_messages
+        ] + [new_prompt]
+    else:
+        messages = [new_prompt]
+
+    events = _stream_run(
+        client_no_llm,
+        room_id,
+        thread_id,
+        run_id,
+        messages,
+    )
+
+    assert events[-1]["type"] == "RUN_FINISHED"
+    response = client_no_llm.get(
+        f"/api/v1/rooms/{room_id}/agui/{thread_id}/{run_id}",
+    )
+    assert response.status_code == 200
+    stored_ids = [
+        message["id"] for message in response.json()["run_input"]["messages"]
+    ]
+    parent_ids = [message.id for message in parent_messages]
+    assert parent_ids[0] == first_prompt["id"]
+    assert len(parent_ids) > 1  # the faux agent's replies
+    assert stored_ids == parent_ids + [new_prompt["id"]]
+
+    client_no_llm.delete(f"/api/v1/rooms/{room_id}/agui/{thread_id}")

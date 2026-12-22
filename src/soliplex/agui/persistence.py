@@ -12,6 +12,7 @@ from sqlalchemy import sql as sqla_sql
 from sqlalchemy.ext import asyncio as sqla_asyncio
 
 from soliplex import agui
+from soliplex.agui import parser as agui_parser
 from soliplex.agui import persistence as agui_persistence
 from soliplex.agui import schema as agui_schema
 from soliplex.agui import sse_delivery as agui_sse_delivery
@@ -724,6 +725,56 @@ class ThreadStorage(agui.ThreadStorage):
 
         return run
 
+    async def get_parent_messages(
+        self,
+        *,
+        user_name: str,
+        room_id: str,
+        thread_id: str,
+        run_id: str,
+    ) -> list[agui_core.Message]:
+        """Return the messages of the given run's parent run
+
+        The returned messages consist of the parent's own input messages,
+        plus messages synthesized from its events.  If parent run has not
+        finished, returns only its input messages.
+
+        Returns an empty list when the run has no parent, or when the
+        parent was never started.
+
+        Raises:
+
+        - 'agui.UnknownThread' / 'agui.ThreadRoomMismatch' /
+          'agui.UnknownRun' if the run cannot be found.
+        """
+        async with self.session as session:
+            run = await self._find_thread_run(
+                user_name=user_name,
+                room_id=room_id,
+                thread_id=thread_id,
+                run_id=run_id,
+                session=session,
+            )
+
+            parent = await run.awaitable_attrs.parent
+
+            if parent is None:
+                return []
+
+            rai = await parent.awaitable_attrs.run_agent_input
+
+            if await parent.awaitable_attrs.finished is None:
+                # Incomplete run: return actual saved message history,
+                # without synthesizing new messages from events.
+                return rai.messages if rai is not None else []
+            else:
+                esp = agui_parser.EventStreamParser(rai.to_agui_model())
+
+                for event in await parent.list_events():
+                    esp(event)
+
+                return esp.as_run_agent_input.messages
+
     async def add_run_input(
         self,
         *,
@@ -803,7 +854,11 @@ class ThreadStorage(agui.ThreadStorage):
         run_id: str,
         event: agui_core.Event,
     ) -> None:
-        """Save a single event for a run (incremental persistence)"""
+        """Save a single event for a run (incremental persistence)
+
+        Saving a terminal event ('RUN_FINISHED' / 'RUN_ERROR') also
+        marks the run as finished, in the same transaction.
+        """
         async with self.session as session:
             run = await self._find_thread_run(
                 user_name=user_name,
@@ -820,6 +875,10 @@ class ThreadStorage(agui.ThreadStorage):
                     data=data,
                 )
             )
+
+            if event.type in agui_sse_delivery.TERMINAL_EVENT_TYPES:
+                run.finished = agui_util._timestamp()
+                session.add(run)
 
     async def finish_run(
         self,
@@ -1391,7 +1450,10 @@ async def save_single_event(
     run_id: str,
     event,
 ):
-    """Save a single run event to the database (incremental persistence)."""
+    """Save a single run event to the database (incremental persistence).
+
+    Saving a terminal event also marks the run as finished.
+    """
     async with sqla_asyncio.AsyncSession(bind=sqla_engine) as session:
         the_threads = ThreadStorage(session)
 
@@ -1415,8 +1477,7 @@ async def finish_run(
     """Mark a run as finished in the database.
 
     Then, in a separate transaction, add the run's text to its thread's
-    full-text search.  A failure there is logged, and leaves the run
-    finished.
+    full-text search (see 'index_run_text').
     """
     async with sqla_asyncio.AsyncSession(bind=sqla_engine) as session:
         the_threads = ThreadStorage(session)
@@ -1429,20 +1490,41 @@ async def finish_run(
                 run_id=run_id,
             )
 
-        try:
+    await index_run_text(
+        sqla_engine,
+        user_name=user_name,
+        room_id=room_id,
+        thread_id=thread_id,
+        run_id=run_id,
+    )
+
+
+async def index_run_text(
+    sqla_engine,
+    user_name: str,
+    room_id: str,
+    thread_id: str,
+    run_id: str,
+):
+    """Add a finished run's text to its thread's full-text search.
+
+    A failure is logged, and leaves the run finished.
+    """
+    try:
+        async with sqla_asyncio.AsyncSession(bind=sqla_engine) as session:
             async with session.begin():
-                await the_threads.index_run_text(
+                await ThreadStorage(session).index_run_text(
                     user_name=user_name,
                     room_id=room_id,
                     thread_id=thread_id,
                     run_id=run_id,
                 )
-        except Exception:
-            logfire.exception(
-                "Error indexing run text: {thread_id}/{run_id}",
-                thread_id=thread_id,
-                run_id=run_id,
-            )
+    except Exception:
+        logfire.exception(
+            "Error indexing run text: {thread_id}/{run_id}",
+            thread_id=thread_id,
+            run_id=run_id,
+        )
 
 
 async def drive_agui_turn(

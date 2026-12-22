@@ -1083,6 +1083,57 @@ async def test_threadstorage_save_single_event(the_async_session):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event, exp_finished",
+    [
+        (agui_constants.TEXT_MESSAGE_START_EVENT, None),
+        (
+            agui_core.RunFinishedEvent(
+                thread_id=TEST_THREAD_ID_STR,
+                run_id=TEST_RUN_ID_STR,
+            ),
+            NOW.replace(tzinfo=None),  # sqlalchemy drops zone
+        ),
+        (
+            agui_core.RunErrorEvent(message="test error"),
+            NOW.replace(tzinfo=None),
+        ),
+    ],
+)
+@mock.patch("soliplex.agui.util._timestamp")
+async def test_threadstorage_save_single_event_marks_finished(
+    ts_mock,
+    the_async_session,
+    unit_of_work,
+    event,
+    exp_finished,
+):
+    ts_mock.return_value = NOW
+    ts = agui_persistence.ThreadStorage(the_async_session)
+    async with unit_of_work():
+        thread = await ts.new_thread(
+            user_name=USER_NAME,
+            email=EMAIL,
+            room_id=ROOM_ID,
+        )
+    thread_id = await thread.awaitable_attrs.thread_id
+    (run,) = await thread.list_runs()
+    run_id = await run.awaitable_attrs.run_id
+
+    async with unit_of_work():
+        await ts.save_single_event(
+            user_name=USER_NAME,
+            room_id=ROOM_ID,
+            thread_id=thread_id,
+            run_id=run_id,
+            event=event,
+        )
+
+    assert await run.awaitable_attrs.finished == exp_finished
+    assert await run.list_events() == [event]
+
+
+@pytest.mark.asyncio
 @mock.patch("soliplex.agui.util._timestamp")
 async def test_threadstorage_finish_run(
     ts_mock,
@@ -1629,12 +1680,12 @@ async def test_save_single_event_helper(t_storage, fake_async_session):
 
 
 @pytest.mark.asyncio
+@mock.patch("soliplex.agui.persistence.index_run_text")
 @mock.patch("soliplex.agui.persistence.ThreadStorage")
-async def test_finish_run_helper(t_storage, fake_async_session):
+async def test_finish_run_helper(t_storage, irt, fake_async_session):
     w_session = fake_async_session.session
     the_threads = t_storage.return_value
     the_threads.finish_run = mock.AsyncMock(spec_set=())
-    the_threads.index_run_text = mock.AsyncMock(spec_set=())
     sqla_engine = object()
 
     with mock.patch(
@@ -1655,40 +1706,32 @@ async def test_finish_run_helper(t_storage, fake_async_session):
         thread_id=TEST_THREAD_ID_STR,
         run_id=TEST_RUN_ID_STR,
     )
-    the_threads.index_run_text.assert_called_once_with(
+    assert w_session.begin.call_count == 1
+    t_storage.assert_called_once_with(w_session)
+    fake_async_session.cls.assert_called_once_with(bind=sqla_engine)
+    # Indexing runs afterwards, in a transaction of its own.
+    irt.assert_awaited_once_with(
+        sqla_engine,
         user_name=USER_NAME,
         room_id=ROOM_ID,
         thread_id=TEST_THREAD_ID_STR,
         run_id=TEST_RUN_ID_STR,
     )
-    # Two transactions: indexing must not share the finish's.
-    assert w_session.begin.call_count == 2
-
-    t_storage.assert_called_once_with(w_session)
-    fake_async_session.cls.assert_called_once_with(bind=sqla_engine)
 
 
 @pytest.mark.asyncio
-@mock.patch("soliplex.agui.persistence.logfire")
 @mock.patch("soliplex.agui.persistence.ThreadStorage")
-async def test_finish_run_helper_index_failure_is_logged(
-    t_storage,
-    logfire_mock,
-    fake_async_session,
-):
+async def test_index_run_text_helper(t_storage, fake_async_session):
+    w_session = fake_async_session.session
     the_threads = t_storage.return_value
-    the_threads.finish_run = mock.AsyncMock(spec_set=())
-    the_threads.index_run_text = mock.AsyncMock(
-        spec_set=(),
-        side_effect=ValueError("boom"),
-    )
+    the_threads.index_run_text = mock.AsyncMock(spec_set=())
     sqla_engine = object()
 
     with mock.patch(
         "soliplex.views.agui.sqla_asyncio.AsyncSession",
         new=fake_async_session.cls,
     ):
-        await agui_persistence.finish_run(
+        await agui_persistence.index_run_text(
             sqla_engine,
             user_name=USER_NAME,
             room_id=ROOM_ID,
@@ -1696,7 +1739,43 @@ async def test_finish_run_helper_index_failure_is_logged(
             run_id=TEST_RUN_ID_STR,
         )
 
-    the_threads.finish_run.assert_called_once()
+    the_threads.index_run_text.assert_called_once_with(
+        user_name=USER_NAME,
+        room_id=ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+    assert w_session.begin.call_count == 1
+    t_storage.assert_called_once_with(w_session)
+    fake_async_session.cls.assert_called_once_with(bind=sqla_engine)
+
+
+@pytest.mark.asyncio
+@mock.patch("soliplex.agui.persistence.logfire")
+@mock.patch("soliplex.agui.persistence.ThreadStorage")
+async def test_index_run_text_helper_failure_is_logged(
+    t_storage,
+    logfire_mock,
+    fake_async_session,
+):
+    the_threads = t_storage.return_value
+    the_threads.index_run_text = mock.AsyncMock(
+        spec_set=(),
+        side_effect=ValueError("boom"),
+    )
+
+    with mock.patch(
+        "soliplex.views.agui.sqla_asyncio.AsyncSession",
+        new=fake_async_session.cls,
+    ):
+        await agui_persistence.index_run_text(
+            object(),
+            user_name=USER_NAME,
+            room_id=ROOM_ID,
+            thread_id=TEST_THREAD_ID_STR,
+            run_id=TEST_RUN_ID_STR,
+        )
+
     logfire_mock.exception.assert_called_once_with(
         "Error indexing run text: {thread_id}/{run_id}",
         thread_id=TEST_THREAD_ID_STR,
@@ -2962,3 +3041,265 @@ async def test_threadstorage_index_run_text_skips_run_without_text(
         )
 
     assert await _text_search_of(the_async_session, thread_id) is None
+
+
+def _history_run_input(message_id, prompt):
+    return agui_core.RunAgentInput(
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+        state={},
+        messages=[
+            agui_core.UserMessage(id=message_id, content=prompt),
+        ],
+        tools=[],
+        context=[],
+        forwarded_props=None,
+    )
+
+
+def _history_run_events(message_id, reply):
+    return [
+        agui_core.RunStartedEvent(
+            thread_id=TEST_THREAD_ID_STR,
+            run_id=TEST_RUN_ID_STR,
+        ),
+        agui_core.TextMessageStartEvent(message_id=message_id),
+        agui_core.TextMessageContentEvent(
+            message_id=message_id,
+            delta=reply,
+        ),
+        agui_core.TextMessageEndEvent(message_id=message_id),
+        agui_core.RunFinishedEvent(
+            thread_id=TEST_THREAD_ID_STR,
+            run_id=TEST_RUN_ID_STR,
+        ),
+    ]
+
+
+async def _start_history_run(ts, *, thread_id, run, prompt_id, prompt):
+    run_id = await run.awaitable_attrs.run_id
+    await ts.add_run_input(
+        user_name=USER_NAME,
+        room_id=ROOM_ID,
+        thread_id=thread_id,
+        run_id=run_id,
+        run_input=_history_run_input(prompt_id, prompt),
+    )
+    return run_id
+
+
+async def _finish_history_run(ts, *, thread_id, run_id, reply_id, reply):
+    await ts.save_run_events(
+        user_name=USER_NAME,
+        room_id=ROOM_ID,
+        thread_id=thread_id,
+        run_id=run_id,
+        events=_history_run_events(reply_id, reply),
+    )
+
+
+def _message_tuples(messages):
+    return [(msg.id, msg.role, msg.content) for msg in messages]
+
+
+@pytest.mark.asyncio
+async def test_threadstorage_get_parent_messages_wo_parent_run(
+    the_async_session,
+    unit_of_work,
+):
+    ts = agui_persistence.ThreadStorage(the_async_session)
+    async with unit_of_work():
+        thread = await ts.new_thread(
+            user_name=USER_NAME,
+            email=EMAIL,
+            room_id=ROOM_ID,
+        )
+        thread_id = await thread.awaitable_attrs.thread_id
+        (earlier,) = await thread.list_runs()
+        earlier_id = await _start_history_run(
+            ts,
+            thread_id=thread_id,
+            run=earlier,
+            prompt_id="user-1",
+            prompt="earlier prompt",
+        )
+        await _finish_history_run(
+            ts,
+            thread_id=thread_id,
+            run_id=earlier_id,
+            reply_id="reply-1",
+            reply="earlier reply",
+        )
+        run = await ts.new_run(
+            user_name=USER_NAME,
+            room_id=ROOM_ID,
+            thread_id=thread_id,
+        )
+    run_id = await run.awaitable_attrs.run_id
+
+    found = await ts.get_parent_messages(
+        user_name=USER_NAME,
+        room_id=ROOM_ID,
+        thread_id=thread_id,
+        run_id=run_id,
+    )
+
+    assert found == []  # an earlier run is not a parent
+
+
+@pytest.mark.asyncio
+async def test_threadstorage_get_parent_messages_w_parent_run(
+    the_async_session,
+    unit_of_work,
+):
+    ts = agui_persistence.ThreadStorage(the_async_session)
+    async with unit_of_work():
+        thread = await ts.new_thread(
+            user_name=USER_NAME,
+            email=EMAIL,
+            room_id=ROOM_ID,
+        )
+        thread_id = await thread.awaitable_attrs.thread_id
+        (parent,) = await thread.list_runs()
+        parent_id = await _start_history_run(
+            ts,
+            thread_id=thread_id,
+            run=parent,
+            prompt_id="user-1",
+            prompt="parent prompt",
+        )
+        await _finish_history_run(
+            ts,
+            thread_id=thread_id,
+            run_id=parent_id,
+            reply_id="reply-1",
+            reply="parent reply",
+        )
+        sibling = await ts.new_run(
+            user_name=USER_NAME,
+            room_id=ROOM_ID,
+            thread_id=thread_id,
+            parent_run_id=parent_id,
+        )
+        sibling_id = await _start_history_run(
+            ts,
+            thread_id=thread_id,
+            run=sibling,
+            prompt_id="user-2",
+            prompt="sibling prompt",
+        )
+        await _finish_history_run(
+            ts,
+            thread_id=thread_id,
+            run_id=sibling_id,
+            reply_id="reply-2",
+            reply="sibling reply",
+        )
+        run = await ts.new_run(
+            user_name=USER_NAME,
+            room_id=ROOM_ID,
+            thread_id=thread_id,
+            parent_run_id=parent_id,
+        )
+    run_id = await run.awaitable_attrs.run_id
+
+    found = await ts.get_parent_messages(
+        user_name=USER_NAME,
+        room_id=ROOM_ID,
+        thread_id=thread_id,
+        run_id=run_id,
+    )
+
+    assert _message_tuples(found) == [
+        ("user-1", "user", "parent prompt"),
+        ("reply-1", "assistant", "parent reply"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_threadstorage_get_parent_messages_w_unfinished_parent_run(
+    the_async_session,
+    unit_of_work,
+):
+    ts = agui_persistence.ThreadStorage(the_async_session)
+    async with unit_of_work():
+        thread = await ts.new_thread(
+            user_name=USER_NAME,
+            email=EMAIL,
+            room_id=ROOM_ID,
+        )
+        thread_id = await thread.awaitable_attrs.thread_id
+        (parent,) = await thread.list_runs()
+        parent_id = await _start_history_run(
+            ts,
+            thread_id=thread_id,
+            run=parent,
+            prompt_id="user-1",
+            prompt="parent prompt",
+        )
+
+        # Give the unfinished parent a partial history:  all but its
+        # terminal event, whose save would mark it finished.
+        for event in _history_run_events(
+            message_id="reply-1",
+            reply="earlier reply",
+        )[:-1]:
+            await ts.save_single_event(
+                user_name=USER_NAME,
+                room_id=ROOM_ID,
+                thread_id=thread_id,
+                run_id=parent_id,
+                event=event,
+            )
+
+        run = await ts.new_run(
+            user_name=USER_NAME,
+            room_id=ROOM_ID,
+            thread_id=thread_id,
+            parent_run_id=parent_id,
+        )
+    run_id = await run.awaitable_attrs.run_id
+
+    found = await ts.get_parent_messages(
+        user_name=USER_NAME,
+        room_id=ROOM_ID,
+        thread_id=thread_id,
+        run_id=run_id,
+    )
+
+    assert _message_tuples(found) == [
+        ("user-1", "user", "parent prompt"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_threadstorage_get_parent_messages_w_never_started_parent_run(
+    the_async_session,
+    unit_of_work,
+):
+    ts = agui_persistence.ThreadStorage(the_async_session)
+    async with unit_of_work():
+        thread = await ts.new_thread(
+            user_name=USER_NAME,
+            email=EMAIL,
+            room_id=ROOM_ID,
+        )
+        thread_id = await thread.awaitable_attrs.thread_id
+        (parent,) = await thread.list_runs()
+        parent_id = await parent.awaitable_attrs.run_id
+        run = await ts.new_run(
+            user_name=USER_NAME,
+            room_id=ROOM_ID,
+            thread_id=thread_id,
+            parent_run_id=parent_id,
+        )
+    run_id = await run.awaitable_attrs.run_id
+
+    found = await ts.get_parent_messages(
+        user_name=USER_NAME,
+        room_id=ROOM_ID,
+        thread_id=thread_id,
+        run_id=run_id,
+    )
+
+    assert _message_tuples(found) == []

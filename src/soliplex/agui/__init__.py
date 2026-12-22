@@ -585,6 +585,17 @@ class ThreadStorage(abc.ABC):
         """Return an existing run for a thread"""
 
     @abc.abstractmethod
+    async def get_parent_messages(
+        self,
+        *,
+        user_name: str,
+        room_id: str,
+        thread_id: str,
+        run_id: str,
+    ) -> list[agui_core.Message]:
+        """Return the messages of an existing run's parent run"""
+
+    @abc.abstractmethod
     async def add_run_input(
         self,
         *,
@@ -624,7 +635,10 @@ class ThreadStorage(abc.ABC):
         run_id: str,
         event: agui_core.Event,
     ) -> None:
-        """Save a single event for a run (incremental persistence)"""
+        """Save a single event for a run (incremental persistence)
+
+        Saving a terminal event also marks the run as finished.
+        """
 
     @abc.abstractmethod
     async def finish_run(

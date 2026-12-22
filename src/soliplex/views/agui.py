@@ -808,6 +808,39 @@ async def save_thread_run_events(
             )
 
 
+async def _save_event(
+    sqla_engine,
+    event,
+    event_index,
+    user_name,
+    room_id,
+    thread_id,
+    run_id,
+) -> bool:
+    """Save one event of a run, returning whether the save succeeded
+
+    A failed save is logged:  the live client still gets the event.
+    """
+    try:
+        await agui_persistence.save_single_event(
+            sqla_engine,
+            event=event,
+            user_name=user_name,
+            room_id=room_id,
+            thread_id=thread_id,
+            run_id=run_id,
+        )
+    except sqla_exc.SQLAlchemyError as sa_exc:
+        logfire.error(
+            "Error saving event {event_index}: {error_message}",
+            event_index=event_index,
+            error_message=str(sa_exc),
+        )
+        return False
+
+    return True
+
+
 async def drive_llm_stream(
     llm_stream,
     sqla_engine,
@@ -827,6 +860,11 @@ async def drive_llm_stream(
 
     Events are pushed to the queue (for the live SSE client) and
     saved to the database incrementally (for reconnect).
+
+    The run's terminal event reaches the queue only once it is saved,
+    which marks the run finished in the same transaction, so that a
+    client reacting to that event finds the run finished.  If that save
+    fails, the terminal event waits for 'finish_run'.
     """
     with logfire.span(
         "AG-UI event stream: {room_id}/{thread_id}/{run_id}",
@@ -838,44 +876,68 @@ async def drive_llm_stream(
         error_message = None
         status = None
         event_index = 0
+        finished = False
+        held_terminal = None
         try:
             async for event in llm_stream:
                 event_list.append(event)
-                await event_queue.put(event)
-                try:
-                    await agui_persistence.save_single_event(
+
+                if event.type not in agui_sse_delivery.TERMINAL_EVENT_TYPES:
+                    await event_queue.put(event)
+                    await _save_event(
+                        sqla_engine,
+                        event,
+                        event_index,
+                        user_name=user_name,
+                        room_id=room_id,
+                        thread_id=thread_id,
+                        run_id=run_id,
+                    )
+
+                elif await _save_event(
+                    sqla_engine,
+                    event,
+                    event_index,
+                    user_name=user_name,
+                    room_id=room_id,
+                    thread_id=thread_id,
+                    run_id=run_id,
+                ):
+                    finished = True
+                    await event_queue.put(event)
+                    await agui_persistence.index_run_text(
                         sqla_engine,
                         user_name=user_name,
                         room_id=room_id,
                         thread_id=thread_id,
                         run_id=run_id,
-                        event=event,
                     )
-                except sqla_exc.SQLAlchemyError as sa_exc:
-                    logfire.error(
-                        "Error saving event {event_index}: {error_message}",
-                        event_index=event_index,
-                        error_message=str(sa_exc),
-                    )
+
+                else:
+                    held_terminal = event
 
                 event_index += 1
         finally:
-            await event_queue.put(None)  # sentinel
-
             try:
-                await agui_persistence.finish_run(
-                    sqla_engine,
-                    user_name=user_name,
-                    room_id=room_id,
-                    thread_id=thread_id,
-                    run_id=run_id,
-                )
+                if not finished:
+                    await agui_persistence.finish_run(
+                        sqla_engine,
+                        user_name=user_name,
+                        room_id=room_id,
+                        thread_id=thread_id,
+                        run_id=run_id,
+                    )
             except sqla_exc.SQLAlchemyError as sa_exc:
                 logfire.error(
                     "Error finishing run: {error_message}",
                     error_message=str(sa_exc),
                 )
                 raise
+            finally:
+                if held_terminal is not None:
+                    await event_queue.put(held_terminal)
+
+                await event_queue.put(None)  # sentinel
 
             if event_list:
                 last = event_list[-1]
@@ -1045,6 +1107,52 @@ def parse_last_event_id(header_value: str | None):
         return None
 
 
+async def _with_parent_messages(
+    run_input: agui_core.RunAgentInput,
+    *,
+    sqla_engine: sqla_asyncio.AsyncEngine,
+    user_name: str,
+    room_id: str,
+) -> agui_core.RunAgentInput:
+    """Return 'run_input', with its parent's messages prepended if missing
+
+    If any message in 'run_input' is among the parent's messages, the
+    client sent its history:  return 'run_input' unchanged.  Otherwise,
+    return a copy with the parent's messages prepended.
+
+    Raises:
+
+    - 'fastapi.HTTPException' if the parent's messages cannot be rebuilt.
+    """
+    try:
+        async with sqla_asyncio.AsyncSession(bind=sqla_engine) as session:
+            parent_messages = await agui_persistence.ThreadStorage(
+                session
+            ).get_parent_messages(
+                user_name=user_name,
+                room_id=room_id,
+                thread_id=run_input.thread_id,
+                run_id=run_input.run_id,
+            )
+
+    except agui.AGUI_Exception as exc:
+        raise fastapi.HTTPException(
+            status_code=exc.status_code,
+            detail=exc.args,
+        ) from None
+
+    parent_ids = {message.id for message in parent_messages}
+
+    if parent_ids and parent_ids.isdisjoint(
+        message.id for message in run_input.messages
+    ):
+        run_input = run_input.model_copy(
+            update={"messages": parent_messages + run_input.messages},
+        )
+
+    return run_input
+
+
 @util.logfire_span("POST /v1/rooms/{room_id}/agui/{thread_id}/{run_id}")
 @router.post("/v1/rooms/{room_id}/agui/{thread_id}/{run_id}")
 async def post_room_agui_thread_id_run_id(
@@ -1060,6 +1168,10 @@ async def post_room_agui_thread_id_run_id(
     """Execute an AGUI run
 
     Stream AGUI events in the response.
+
+    The request body may carry only the run's new messages:  if so,
+    the handler prepends the parent run's messages, rebuilt from its
+    stored input and events.
 
     If the request includes a ``Last-Event-ID`` header, the handler
     reconnects to an existing (possibly still in-progress) run by
@@ -1148,6 +1260,13 @@ async def post_room_agui_thread_id_run_id(
             status_code=400,
             detail="Invalid run input",
         )
+
+    agui_adapter.run_input = await _with_parent_messages(
+        run_input,
+        sqla_engine=request.state.threads_engine,
+        user_name=user_name,
+        room_id=room_id,
+    )
 
     agent_deps = await the_installation.get_agent_deps_for_room(
         room_id=room_id,

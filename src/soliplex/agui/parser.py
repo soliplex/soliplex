@@ -210,7 +210,6 @@ DEFAULT_IGNORE_EVENTS: IgnorableEventTypes = frozenset(
         agui_core.EventType.REASONING_MESSAGE_CONTENT,
         agui_core.EventType.REASONING_MESSAGE_END,
         agui_core.EventType.REASONING_MESSAGE_CHUNK,
-        agui_core.EventType.REASONING_ENCRYPTED_VALUE,
         agui_core.EventType.RAW,
         agui_core.EventType.CUSTOM,
     ]
@@ -286,6 +285,13 @@ class EventStreamParser:
         self.state = value.state
         self.messages[:] = value.messages
         self.messages_by_id = {msg.id: msg for msg in value.messages}
+        tool_call_ids = []
+
+        for msg in value.messages:
+            if isinstance(msg, agui_core.AssistantMessage):
+                tool_call_ids += [tc.id for tc in msg.tool_calls or ()]
+
+        self.completed_tool_calls = set(tool_call_ids)
 
     @property
     def the_run(self) -> agui.Run:
@@ -571,6 +577,34 @@ class EventStreamParser:
 
                     message.activity_type = event.activity_type
                     message.content = event.content
+
+            #
+            #   Reasoning events
+            #
+            case agui_core.EventType.REASONING_ENCRYPTED_VALUE:
+                # Unlike the other 'REASONING_*' events, this one carries
+                # model-relevant semantics for *other* messages, e.g.:
+                # - the 'kind' of tool, at the start of a tool call;
+                # - non-success tool call outcomes, immediately after one.
+                # Preserve them for future turns.
+                self._assert_running(event)
+
+                if event.subtype == "tool-call":
+                    tool_call, _ = self.active_tool_calls.get(
+                        event.entity_id,
+                        (None, None),
+                    )
+                    target = tool_call
+                else:
+                    target = self.messages_by_id.get(event.entity_id)
+
+                # Save the 'encrypted_value' from the event for targets
+                # which allow it.
+                if (
+                    target is not None
+                    and "encrypted_value" in type(target).model_fields
+                ):
+                    target.encrypted_value = event.encrypted_value
 
             case _:  # pragma: NO COVER
                 pass
