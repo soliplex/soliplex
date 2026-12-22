@@ -1083,6 +1083,57 @@ async def test_threadstorage_save_single_event(the_async_session):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event, exp_finished",
+    [
+        (agui_constants.TEXT_MESSAGE_START_EVENT, None),
+        (
+            agui_core.RunFinishedEvent(
+                thread_id=TEST_THREAD_ID_STR,
+                run_id=TEST_RUN_ID_STR,
+            ),
+            NOW.replace(tzinfo=None),  # sqlalchemy drops zone
+        ),
+        (
+            agui_core.RunErrorEvent(message="test error"),
+            NOW.replace(tzinfo=None),
+        ),
+    ],
+)
+@mock.patch("soliplex.agui.util._timestamp")
+async def test_threadstorage_save_single_event_marks_finished(
+    ts_mock,
+    the_async_session,
+    unit_of_work,
+    event,
+    exp_finished,
+):
+    ts_mock.return_value = NOW
+    ts = agui_persistence.ThreadStorage(the_async_session)
+    async with unit_of_work():
+        thread = await ts.new_thread(
+            user_name=USER_NAME,
+            email=EMAIL,
+            room_id=ROOM_ID,
+        )
+    thread_id = await thread.awaitable_attrs.thread_id
+    (run,) = await thread.list_runs()
+    run_id = await run.awaitable_attrs.run_id
+
+    async with unit_of_work():
+        await ts.save_single_event(
+            user_name=USER_NAME,
+            room_id=ROOM_ID,
+            thread_id=thread_id,
+            run_id=run_id,
+            event=event,
+        )
+
+    assert await run.awaitable_attrs.finished == exp_finished
+    assert await run.list_events() == [event]
+
+
+@pytest.mark.asyncio
 @mock.patch("soliplex.agui.util._timestamp")
 async def test_threadstorage_finish_run(
     ts_mock,
@@ -1629,12 +1680,12 @@ async def test_save_single_event_helper(t_storage, fake_async_session):
 
 
 @pytest.mark.asyncio
+@mock.patch("soliplex.agui.persistence.index_run_text")
 @mock.patch("soliplex.agui.persistence.ThreadStorage")
-async def test_finish_run_helper(t_storage, fake_async_session):
+async def test_finish_run_helper(t_storage, irt, fake_async_session):
     w_session = fake_async_session.session
     the_threads = t_storage.return_value
     the_threads.finish_run = mock.AsyncMock(spec_set=())
-    the_threads.index_run_text = mock.AsyncMock(spec_set=())
     sqla_engine = object()
 
     with mock.patch(
@@ -1655,40 +1706,32 @@ async def test_finish_run_helper(t_storage, fake_async_session):
         thread_id=TEST_THREAD_ID_STR,
         run_id=TEST_RUN_ID_STR,
     )
-    the_threads.index_run_text.assert_called_once_with(
+    assert w_session.begin.call_count == 1
+    t_storage.assert_called_once_with(w_session)
+    fake_async_session.cls.assert_called_once_with(bind=sqla_engine)
+    # Indexing runs afterwards, in a transaction of its own.
+    irt.assert_awaited_once_with(
+        sqla_engine,
         user_name=USER_NAME,
         room_id=ROOM_ID,
         thread_id=TEST_THREAD_ID_STR,
         run_id=TEST_RUN_ID_STR,
     )
-    # Two transactions: indexing must not share the finish's.
-    assert w_session.begin.call_count == 2
-
-    t_storage.assert_called_once_with(w_session)
-    fake_async_session.cls.assert_called_once_with(bind=sqla_engine)
 
 
 @pytest.mark.asyncio
-@mock.patch("soliplex.agui.persistence.logfire")
 @mock.patch("soliplex.agui.persistence.ThreadStorage")
-async def test_finish_run_helper_index_failure_is_logged(
-    t_storage,
-    logfire_mock,
-    fake_async_session,
-):
+async def test_index_run_text_helper(t_storage, fake_async_session):
+    w_session = fake_async_session.session
     the_threads = t_storage.return_value
-    the_threads.finish_run = mock.AsyncMock(spec_set=())
-    the_threads.index_run_text = mock.AsyncMock(
-        spec_set=(),
-        side_effect=ValueError("boom"),
-    )
+    the_threads.index_run_text = mock.AsyncMock(spec_set=())
     sqla_engine = object()
 
     with mock.patch(
         "soliplex.views.agui.sqla_asyncio.AsyncSession",
         new=fake_async_session.cls,
     ):
-        await agui_persistence.finish_run(
+        await agui_persistence.index_run_text(
             sqla_engine,
             user_name=USER_NAME,
             room_id=ROOM_ID,
@@ -1696,7 +1739,43 @@ async def test_finish_run_helper_index_failure_is_logged(
             run_id=TEST_RUN_ID_STR,
         )
 
-    the_threads.finish_run.assert_called_once()
+    the_threads.index_run_text.assert_called_once_with(
+        user_name=USER_NAME,
+        room_id=ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+    assert w_session.begin.call_count == 1
+    t_storage.assert_called_once_with(w_session)
+    fake_async_session.cls.assert_called_once_with(bind=sqla_engine)
+
+
+@pytest.mark.asyncio
+@mock.patch("soliplex.agui.persistence.logfire")
+@mock.patch("soliplex.agui.persistence.ThreadStorage")
+async def test_index_run_text_helper_failure_is_logged(
+    t_storage,
+    logfire_mock,
+    fake_async_session,
+):
+    the_threads = t_storage.return_value
+    the_threads.index_run_text = mock.AsyncMock(
+        spec_set=(),
+        side_effect=ValueError("boom"),
+    )
+
+    with mock.patch(
+        "soliplex.views.agui.sqla_asyncio.AsyncSession",
+        new=fake_async_session.cls,
+    ):
+        await agui_persistence.index_run_text(
+            object(),
+            user_name=USER_NAME,
+            room_id=ROOM_ID,
+            thread_id=TEST_THREAD_ID_STR,
+            run_id=TEST_RUN_ID_STR,
+        )
+
     logfire_mock.exception.assert_called_once_with(
         "Error indexing run text: {thread_id}/{run_id}",
         thread_id=TEST_THREAD_ID_STR,
@@ -3159,11 +3238,12 @@ async def test_threadstorage_get_parent_messages_w_unfinished_parent_run(
             prompt="parent prompt",
         )
 
-        # Give the unfinished parent a partial history
+        # Give the unfinished parent a partial history:  all but its
+        # terminal event, whose save would mark it finished.
         for event in _history_run_events(
             message_id="reply-1",
             reply="earlier reply",
-        ):
+        )[:-1]:
             await ts.save_single_event(
                 user_name=USER_NAME,
                 room_id=ROOM_ID,

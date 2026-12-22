@@ -808,6 +808,39 @@ async def save_thread_run_events(
             )
 
 
+async def _save_event(
+    sqla_engine,
+    event,
+    event_index,
+    user_name,
+    room_id,
+    thread_id,
+    run_id,
+) -> bool:
+    """Save one event of a run, returning whether the save succeeded
+
+    A failed save is logged:  the live client still gets the event.
+    """
+    try:
+        await agui_persistence.save_single_event(
+            sqla_engine,
+            event=event,
+            user_name=user_name,
+            room_id=room_id,
+            thread_id=thread_id,
+            run_id=run_id,
+        )
+    except sqla_exc.SQLAlchemyError as sa_exc:
+        logfire.error(
+            "Error saving event {event_index}: {error_message}",
+            event_index=event_index,
+            error_message=str(sa_exc),
+        )
+        return False
+
+    return True
+
+
 async def drive_llm_stream(
     llm_stream,
     sqla_engine,
@@ -828,9 +861,10 @@ async def drive_llm_stream(
     Events are pushed to the queue (for the live SSE client) and
     saved to the database incrementally (for reconnect).
 
-    The run's terminal event, and any event after it, reach the queue
-    only once the run is marked finished, so that a client reacting to
-    that event finds the run finished.
+    The run's terminal event reaches the queue only once it is saved,
+    which marks the run finished in the same transaction, so that a
+    client reacting to that event finds the run finished.  If that save
+    fails, the terminal event waits for 'finish_run'.
     """
     with logfire.span(
         "AG-UI event stream: {room_id}/{thread_id}/{run_id}",
@@ -842,45 +876,57 @@ async def drive_llm_stream(
         error_message = None
         status = None
         event_index = 0
-        held_events = []
+        finished = False
+        held_terminal = None
         try:
             async for event in llm_stream:
                 event_list.append(event)
 
-                if (
-                    held_events
-                    or event.type in agui_sse_delivery.TERMINAL_EVENT_TYPES
-                ):
-                    held_events.append(event)
-                else:
+                if event.type not in agui_sse_delivery.TERMINAL_EVENT_TYPES:
                     await event_queue.put(event)
+                    await _save_event(
+                        sqla_engine,
+                        event,
+                        event_index,
+                        user_name=user_name,
+                        room_id=room_id,
+                        thread_id=thread_id,
+                        run_id=run_id,
+                    )
 
-                try:
-                    await agui_persistence.save_single_event(
+                elif await _save_event(
+                    sqla_engine,
+                    event,
+                    event_index,
+                    user_name=user_name,
+                    room_id=room_id,
+                    thread_id=thread_id,
+                    run_id=run_id,
+                ):
+                    finished = True
+                    await event_queue.put(event)
+                    await agui_persistence.index_run_text(
                         sqla_engine,
                         user_name=user_name,
                         room_id=room_id,
                         thread_id=thread_id,
                         run_id=run_id,
-                        event=event,
                     )
-                except sqla_exc.SQLAlchemyError as sa_exc:
-                    logfire.error(
-                        "Error saving event {event_index}: {error_message}",
-                        event_index=event_index,
-                        error_message=str(sa_exc),
-                    )
+
+                else:
+                    held_terminal = event
 
                 event_index += 1
         finally:
             try:
-                await agui_persistence.finish_run(
-                    sqla_engine,
-                    user_name=user_name,
-                    room_id=room_id,
-                    thread_id=thread_id,
-                    run_id=run_id,
-                )
+                if not finished:
+                    await agui_persistence.finish_run(
+                        sqla_engine,
+                        user_name=user_name,
+                        room_id=room_id,
+                        thread_id=thread_id,
+                        run_id=run_id,
+                    )
             except sqla_exc.SQLAlchemyError as sa_exc:
                 logfire.error(
                     "Error finishing run: {error_message}",
@@ -888,8 +934,8 @@ async def drive_llm_stream(
                 )
                 raise
             finally:
-                for held_event in held_events:
-                    await event_queue.put(held_event)
+                if held_terminal is not None:
+                    await event_queue.put(held_terminal)
 
                 await event_queue.put(None)  # sentinel
 

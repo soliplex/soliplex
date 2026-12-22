@@ -635,7 +635,10 @@ class ThreadStorage(abc.ABC):
         run_id: str,
         event: agui_core.Event,
     ) -> None:
-        """Save a single event for a run (incremental persistence)"""
+        """Save a single event for a run (incremental persistence)
+
+        Saving a terminal event also marks the run as finished.
+        """
 
     @abc.abstractmethod
     async def finish_run(

@@ -28,10 +28,10 @@ Three layers collaborate:
    echoes the most recently seen id back on reconnect via the
    `Last-Event-ID` HTTP header.
 2. **Storage layer** — every event the agent emits is written to the
-   `run_event` table (ordered by its autoincrement primary key)
-   before being flushed to the live SSE stream. A separate `finished`
-   timestamp on the `run` row tells reconnecting consumers when
-   polling can stop.
+   `run_event` table (ordered by its autoincrement primary key). A
+   separate `finished` timestamp on the `run` row tells reconnecting
+   consumers when polling can stop; it is set in the same transaction
+   which writes the run's terminal event.
 3. **Client layer** — the Flutter `AgUiStreamClient` tracks the last
    seen id, detects stream drops, reconnects with `Last-Event-ID`,
    and emits lifecycle `CustomEvent`s (`stream.reconnecting`,
@@ -75,12 +75,20 @@ exactly where the client left off.
 3. Spawn a **background task** `drive_llm_stream()` that consumes
    the agent's event stream and:
    - pushes each event onto an unbounded `asyncio.Queue` (for the
-     live SSE consumer), **and**
+     live SSE consumer), **then**
    - writes each event to `run_event` with its monotonic
      `event_index` via `save_single_event()`.
-4. When the agent completes (or errors), `drive_llm_stream()` puts
-   a sentinel on the queue and calls `finish_run()` which stamps
-   `run.finished` with the current time.
+
+   The terminal event (`RUN_FINISHED` / `RUN_ERROR`) goes the other
+   way round:  `save_single_event()` writes it and stamps
+   `run.finished` in one transaction, and only then is it pushed onto
+   the queue. A client reacting to the terminal event (e.g., by
+   starting the next run) therefore always finds the run finished.
+4. When the agent's stream ends, `drive_llm_stream()` calls
+   `finish_run()` only if no terminal event was saved (the stream
+   ended without one, or saving it failed); a terminal event whose
+   save failed is pushed after `finish_run()`. Finally, it puts a
+   sentinel on the queue.
 5. The HTTP response streams events drained from the queue, encoded
    by the AG-UI adapter, tagged with ids by `add_sse_event_ids()`,
    wrapped with keepalives, and returned as a `StreamingResponse`.
@@ -150,10 +158,12 @@ Notes:
   being unset — those runs are effectively stuck (stale events in
   `run_event`, no background task running) and will poll forever
   unless cleaned up administratively.
-- Events are persisted **before** they are counted as delivered —
-  if the DB write fails, the error is logged but the event is
-  still pushed to the live queue. The client sees it; a reconnect
-  would not. This is a tradeoff in favor of live responsiveness.
+- Events other than the terminal one are pushed to the live queue
+  **before** they are persisted — if the DB write fails, the error
+  is logged and the stream goes on. The client sees the event; a
+  reconnect would not, nor would anything else rebuilding the run
+  from its stored events. This is a tradeoff in favor of live
+  responsiveness.
 
 ### Tracking the last seen id
 
@@ -254,12 +264,12 @@ sequenceDiagram
     S-->>C: 200 OK (stream opens)
     T->>A: consume llm_stream
     A-->>T: RunStarted
-    T->>DB: save_single_event(index=0)
     T-->>S: queue.put(RunStarted)
+    T->>DB: save_single_event(index=0)
     S-->>C: id: run-1:0\ndata: {RUN_STARTED}
     A-->>T: TextMessageContent("Hel")
-    T->>DB: save_single_event(index=1)
     T-->>S: queue.put(...)
+    T->>DB: save_single_event(index=1)
     S-->>C: id: run-1:1\ndata: {..."Hel"}
     C-->>UI: RunStartedEvent, TextMessageContentEvent
 
@@ -271,10 +281,11 @@ sequenceDiagram
 
     Note over T,DB: Agent keeps running in background
     A-->>T: TextMessageContent("lo")
+    T-->>S: queue.put(...)
     T->>DB: save_single_event(index=2)
     A-->>T: RunFinished
-    T->>DB: save_single_event(index=3)
-    T->>DB: finish_run() (sets run.finished)
+    T->>DB: save_single_event(index=3)<br/>(also sets run.finished)
+    T-->>S: queue.put(RunFinished)
 
     Note over UI,A: Resume (500ms backoff later)
     C->>S: POST .../{thread}/{run}<br/>Last-Event-ID: run-1:1

@@ -1271,19 +1271,57 @@ def test_parse_last_event_id(header, expected):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("w_event_count", [0, 1, 10])
 @pytest.mark.parametrize(
-    "w_finish_error, finish_expectation",
+    "sse_side_effect, expected",
     [
-        (False, contextlib.nullcontext()),
-        (True, pytest.raises(sqla_exc.SQLAlchemyError)),
+        (None, True),
+        (sqla_exc.SQLAlchemyError("db write failed"), False),
     ],
 )
+@mock.patch("soliplex.agui.persistence.save_single_event")
+@mock.patch("soliplex.views.agui.logfire")
+async def test__save_event(logfire, sse, sse_side_effect, expected):
+    sse.side_effect = sse_side_effect
+    sqla_engine = object()
+    event = agui_core.events.RawEvent(event="test")
+
+    found = await agui_views._save_event(
+        sqla_engine,
+        event,
+        3,
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+
+    assert found is expected
+    sse.assert_awaited_once_with(
+        sqla_engine,
+        event=event,
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+    if expected:
+        logfire.error.assert_not_called()
+    else:
+        logfire.error.assert_called_once_with(
+            "Error saving event {event_index}: {error_message}",
+            event_index=3,
+            error_message="db write failed",
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("w_event_count", [0, 1, 10])
 @pytest.mark.parametrize("w_finished_error", [None, "finished", "error"])
 @pytest.mark.parametrize("w_label_config", [False, True])
 @pytest.mark.parametrize("w_title_config", [False, True])
 @mock.patch("soliplex.views.agui.labels.maybe_apply_labels")
 @mock.patch("soliplex.views.agui.titles.maybe_generate_title")
+@mock.patch("soliplex.agui.persistence.index_run_text")
 @mock.patch("soliplex.agui.persistence.finish_run")
 @mock.patch("soliplex.agui.persistence.save_single_event")
 @mock.patch("soliplex.views.agui.logfire")
@@ -1291,38 +1329,30 @@ async def test_drive_llm_stream(
     logfire,
     sse,
     fr,
+    irt,
     maybe_gen_title,
     maybe_apply_labels,
     w_title_config,
     w_label_config,
     w_finished_error,
-    w_finish_error,
-    finish_expectation,
     w_event_count,
 ):
     sqla_engine = mock.AsyncMock(spec_set=())
     event_queue = asyncio.Queue()
-
     title_agent_config = mock.MagicMock() if w_title_config else None
     label_agent_config = mock.MagicMock() if w_label_config else None
     messages = [mock.MagicMock()]
-
     finished_event = agui_core.events.RunFinishedEvent(
         thread_id=TEST_THREAD_ID_STR,
         run_id=TEST_RUN_ID_STR,
     )
     error_event = agui_core.events.RunErrorEvent(message="test error")
+    queued_at_save = []
 
-    finish_error = sqla_exc.SQLAlchemyError("finish error")
-    queued_at_finish = []
+    async def _record_save(*args, event, **kwargs):
+        queued_at_save.append(event_queue.qsize())
 
-    async def _record_finish(*args, **kwargs):
-        queued_at_finish.append(event_queue.qsize())
-
-        if w_finish_error:
-            raise finish_error
-
-    fr.side_effect = _record_finish
+    sse.side_effect = _record_save
 
     async def event_iter():
         for i_event in range(w_event_count):
@@ -1336,19 +1366,18 @@ async def test_drive_llm_stream(
 
     expected = [event async for event in event_iter()]
 
-    with finish_expectation as finish_expected:
-        await agui_views.drive_llm_stream(
-            event_iter(),
-            sqla_engine=sqla_engine,
-            event_queue=event_queue,
-            user_name=USER_NAME,
-            room_id=TEST_ROOM_ID,
-            thread_id=TEST_THREAD_ID_STR,
-            run_id=TEST_RUN_ID_STR,
-            title_agent_config=title_agent_config,
-            messages=messages,
-            label_agent_config=label_agent_config,
-        )
+    await agui_views.drive_llm_stream(
+        event_iter(),
+        sqla_engine=sqla_engine,
+        event_queue=event_queue,
+        title_agent_config=title_agent_config,
+        messages=messages,
+        label_agent_config=label_agent_config,
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
 
     logfire.span.assert_called_once_with(
         "AG-UI event stream: {room_id}/{thread_id}/{run_id}",
@@ -1356,61 +1385,61 @@ async def test_drive_llm_stream(
         thread_id=TEST_THREAD_ID_STR,
         run_id=TEST_RUN_ID_STR,
     )
+    found = [event_queue.get_nowait() for _ in range(event_queue.qsize())]
+    assert found == expected + [None]  # sentinel
+    assert sse.call_args_list == [
+        mock.call(
+            sqla_engine,
+            event=exp_event,
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
+            thread_id=TEST_THREAD_ID_STR,
+            run_id=TEST_RUN_ID_STR,
+        )
+        for exp_event in expected
+    ]
+    # Each event is queued before it is saved, except a terminal event,
+    # which is queued only after its save has marked the run finished.
+    assert queued_at_save == list(range(1, w_event_count + 1)) + (
+        [w_event_count] if w_finished_error is not None else []
+    )
 
-    # The terminal event waits until the run is marked finished.
-    assert queued_at_finish == [w_event_count]
-
-    assert event_queue.qsize() == len(expected) + 1
-
-    for expected_event in expected:
-        found_event = await event_queue.get()
-        assert found_event == expected_event
-
-    assert await event_queue.get() is None  # sentinel
-
-    # Each event should have been saved incrementally
-    for sse_call, exp_event in zip(sse.call_args_list, expected, strict=True):
-        assert sse_call == mock.call(
+    if w_finished_error is None:
+        fr.assert_awaited_once_with(
             sqla_engine,
             user_name=USER_NAME,
             room_id=TEST_ROOM_ID,
             thread_id=TEST_THREAD_ID_STR,
             run_id=TEST_RUN_ID_STR,
-            event=exp_event,
         )
-
-    fr.assert_called_once_with(
-        sqla_engine,
-        user_name=USER_NAME,
-        room_id=TEST_ROOM_ID,
-        thread_id=TEST_THREAD_ID_STR,
-        run_id=TEST_RUN_ID_STR,
-    )
-
-    if finish_expected is None:
-        if len(expected) == 0:
-            logfire.info.assert_called_once_with(
-                "Stream status: {status}",
-                status="EMPTY",
-            )
-        elif w_finished_error == "finished":
-            logfire.info.assert_called_once_with(
-                "Stream status: {status}",
-                status="FINISHED",
-            )
-        elif w_finished_error == "error":
-            logfire.error.assert_called_once_with(
-                "Stream error: {error_message}",
-                error_message="test error",
-            )
-
+        irt.assert_not_awaited()
     else:
-        logfire.error.assert_called_once_with(
-            "Error finishing run: {error_message}",
-            error_message="finish error",
+        fr.assert_not_awaited()
+        irt.assert_awaited_once_with(
+            sqla_engine,
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
+            thread_id=TEST_THREAD_ID_STR,
+            run_id=TEST_RUN_ID_STR,
         )
 
-    finished = finish_expected is None and w_finished_error == "finished"
+    if len(expected) == 0:
+        logfire.info.assert_called_once_with(
+            "Stream status: {status}",
+            status="EMPTY",
+        )
+    elif w_finished_error == "finished":
+        logfire.info.assert_called_once_with(
+            "Stream status: {status}",
+            status="FINISHED",
+        )
+    elif w_finished_error == "error":
+        logfire.error.assert_called_once_with(
+            "Stream error: {error_message}",
+            error_message="test error",
+        )
+
+    finished = w_finished_error == "finished"
     run_kwargs = dict(
         threads_engine=sqla_engine,
         room_id=TEST_ROOM_ID,
@@ -1438,23 +1467,61 @@ async def test_drive_llm_stream(
 
 
 @pytest.mark.asyncio
-@mock.patch("soliplex.views.agui.titles.maybe_generate_title")
+@mock.patch("soliplex.agui.persistence.index_run_text")
 @mock.patch("soliplex.agui.persistence.finish_run")
 @mock.patch("soliplex.agui.persistence.save_single_event")
 @mock.patch("soliplex.views.agui.logfire")
-async def test_drive_llm_stream_w_event_after_terminal(
-    logfire,
-    sse,
-    fr,
-    maybe_gen_title,
-):
+async def test_drive_llm_stream_w_finish_error(logfire, sse, fr, irt):
+    """A stream without a terminal event still ends when 'finish_run' fails"""
+    finish_error = sqla_exc.SQLAlchemyError("finish error")
+    fr.side_effect = finish_error
+    event_queue = asyncio.Queue()
+    event = agui_core.events.RawEvent(event="only")
+
+    async def event_iter():
+        yield event
+
+    with pytest.raises(sqla_exc.SQLAlchemyError):
+        await agui_views.drive_llm_stream(
+            event_iter(),
+            sqla_engine=mock.AsyncMock(spec_set=()),
+            event_queue=event_queue,
+            user_name=USER_NAME,
+            room_id=TEST_ROOM_ID,
+            thread_id=TEST_THREAD_ID_STR,
+            run_id=TEST_RUN_ID_STR,
+        )
+
+    found = [event_queue.get_nowait() for _ in range(event_queue.qsize())]
+    assert found == [event, None]
+    logfire.error.assert_called_once_with(
+        "Error finishing run: {error_message}",
+        error_message="finish error",
+    )
+    irt.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@mock.patch("soliplex.agui.persistence.index_run_text")
+@mock.patch("soliplex.agui.persistence.finish_run")
+@mock.patch("soliplex.agui.persistence.save_single_event")
+@mock.patch("soliplex.views.agui.logfire")
+async def test_drive_llm_stream_w_terminal_save_error(logfire, sse, fr, irt):
+    """A terminal event whose save fails waits for 'finish_run'"""
+    sqla_engine = mock.AsyncMock(spec_set=())
     event_queue = asyncio.Queue()
     before = agui_core.events.RawEvent(event="before")
     terminal = agui_core.events.RunFinishedEvent(
         thread_id=TEST_THREAD_ID_STR,
         run_id=TEST_RUN_ID_STR,
     )
-    after = agui_core.events.RawEvent(event="after")
+    save_error = sqla_exc.SQLAlchemyError("db write failed")
+
+    async def _fail_terminal(*args, event, **kwargs):
+        if event is terminal:
+            raise save_error
+
+    sse.side_effect = _fail_terminal
     queued_at_finish = []
 
     async def _record_finish(*args, **kwargs):
@@ -1465,44 +1532,6 @@ async def test_drive_llm_stream_w_event_after_terminal(
     async def event_iter():
         yield before
         yield terminal
-        yield after
-
-    await agui_views.drive_llm_stream(
-        event_iter(),
-        sqla_engine=mock.AsyncMock(spec_set=()),
-        event_queue=event_queue,
-        user_name=USER_NAME,
-        room_id=TEST_ROOM_ID,
-        thread_id=TEST_THREAD_ID_STR,
-        run_id=TEST_RUN_ID_STR,
-    )
-
-    assert queued_at_finish == [1]
-    found = [event_queue.get_nowait() for _ in range(event_queue.qsize())]
-    assert found == [before, terminal, after, None]
-
-
-@pytest.mark.asyncio
-@mock.patch("soliplex.views.agui.titles.maybe_generate_title")
-@mock.patch("soliplex.agui.persistence.finish_run")
-@mock.patch("soliplex.agui.persistence.save_single_event")
-@mock.patch("soliplex.views.agui.logfire")
-async def test_drive_llm_stream_save_event_error(
-    logfire,
-    sse,
-    fr,
-    maybe_gen_title,
-):
-    """save_single_event errors are logged but don't stop the stream."""
-    sse.side_effect = sqla_exc.SQLAlchemyError("db write failed")
-    sqla_engine = mock.AsyncMock(spec_set=())
-    event_queue = asyncio.Queue()
-
-    async def event_iter():
-        yield agui_core.events.RunFinishedEvent(
-            thread_id=TEST_THREAD_ID_STR,
-            run_id=TEST_RUN_ID_STR,
-        )
 
     await agui_views.drive_llm_stream(
         event_iter(),
@@ -1514,13 +1543,69 @@ async def test_drive_llm_stream_save_event_error(
         run_id=TEST_RUN_ID_STR,
     )
 
-    # Event still queued despite save error
-    assert event_queue.qsize() == 2  # event + sentinel
+    assert queued_at_finish == [1]
+    found = [event_queue.get_nowait() for _ in range(event_queue.qsize())]
+    assert found == [before, terminal, None]
+    fr.assert_awaited_once_with(
+        sqla_engine,
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+    irt.assert_not_awaited()  # 'finish_run' indexes for itself
+
+
+@pytest.mark.asyncio
+@mock.patch("soliplex.views.agui.titles.maybe_generate_title")
+@mock.patch("soliplex.agui.persistence.index_run_text")
+@mock.patch("soliplex.agui.persistence.finish_run")
+@mock.patch("soliplex.agui.persistence.save_single_event")
+@mock.patch("soliplex.views.agui.logfire")
+async def test_drive_llm_stream_save_event_error(
+    logfire,
+    sse,
+    fr,
+    irt,
+    maybe_gen_title,
+):
+    """A failed save of a non-terminal event is logged; the stream goes on"""
+    event_queue = asyncio.Queue()
+    raw = agui_core.events.RawEvent(event="raw")
+    terminal = agui_core.events.RunFinishedEvent(
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+    save_error = sqla_exc.SQLAlchemyError("db write failed")
+
+    async def _fail_raw(*args, event, **kwargs):
+        if event is raw:
+            raise save_error
+
+    sse.side_effect = _fail_raw
+
+    async def event_iter():
+        yield raw
+        yield terminal
+
+    await agui_views.drive_llm_stream(
+        event_iter(),
+        sqla_engine=mock.AsyncMock(spec_set=()),
+        event_queue=event_queue,
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+        thread_id=TEST_THREAD_ID_STR,
+        run_id=TEST_RUN_ID_STR,
+    )
+
+    found = [event_queue.get_nowait() for _ in range(event_queue.qsize())]
+    assert found == [raw, terminal, None]
     logfire.error.assert_any_call(
         "Error saving event {event_index}: {error_message}",
         event_index=0,
         error_message="db write failed",
     )
+    fr.assert_not_awaited()  # the terminal save marked the run finished
 
 
 @pytest.mark.asyncio
