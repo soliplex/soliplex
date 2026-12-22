@@ -1114,7 +1114,6 @@ async def post_room_agui_thread_id_run_id(
     room_id: str,
     thread_id: pydantic.UUID4,
     run_id: pydantic.UUID4,
-    low_bandwidth: bool = False,
     the_installation: installation.Installation = depend_the_installation,
     the_room_authz: authz.RoomAuthorizationPolicy = depend_the_room_authz,
     the_user_claims: authn.UserClaims = depend_the_user_claims,
@@ -1124,9 +1123,9 @@ async def post_room_agui_thread_id_run_id(
 
     Stream AGUI events in the response.
 
-    If the 'low_bandwidth' query parameter is set, the request body
-    may carry only the run's new messages:  if so, the handler prepends
-    the parent run's messages, rebuilt from its stored input and events.
+    The request body may carry only the run's new messages:  if so,
+    the handler prepends the parent run's messages, rebuilt from its
+    stored input and events.
 
     If the request includes a ``Last-Event-ID`` header, the handler
     reconnects to an existing (possibly still in-progress) run by
@@ -1216,13 +1215,12 @@ async def post_room_agui_thread_id_run_id(
             detail="Invalid run input",
         )
 
-    if low_bandwidth:
-        agui_adapter.run_input = await _with_parent_messages(
-            run_input,
-            sqla_engine=request.state.threads_engine,
-            user_name=user_name,
-            room_id=room_id,
-        )
+    agui_adapter.run_input = await _with_parent_messages(
+        run_input,
+        sqla_engine=request.state.threads_engine,
+        user_name=user_name,
+        room_id=room_id,
+    )
 
     agent_deps = await the_installation.get_agent_deps_for_room(
         room_id=room_id,

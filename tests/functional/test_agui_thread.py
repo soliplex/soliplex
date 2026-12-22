@@ -285,7 +285,7 @@ def test_post_rooms_roomid_agui_threadid_w_parent_run_id(client_no_llm):
     assert response.status_code == 400
 
 
-def _stream_run(client, room_id, thread_id, run_id, messages, params=None):
+def _stream_run(client, room_id, thread_id, run_id, messages):
     """POST a run with 'messages', returning its streamed events' JSON"""
     run_request = {
         "thread_id": thread_id,
@@ -300,7 +300,6 @@ def _stream_run(client, room_id, thread_id, run_id, messages, params=None):
     with client.stream(
         method="POST",
         url=f"/api/v1/rooms/{room_id}/agui/{thread_id}/{run_id}",
-        params=params,
         json=run_request,
     ) as response:
         assert response.status_code == 200
@@ -320,11 +319,11 @@ def _replay_run_messages(run_json):
 
 
 @pytest.mark.parametrize("w_full_history", [False, True])
-def test_post_rooms_roomid_agui_threadid_runid_w_low_bandwidth(
+def test_post_rooms_roomid_agui_threadid_runid_w_parent_messages(
     client_no_llm,
     w_full_history,
 ):
-    """A 'low_bandwidth' run gets its parent run's messages from the server
+    """A run gets its parent run's messages from the server when missing
 
     A client sending only its new message, and one sending its full
     history, leave the same run input stored.
@@ -379,7 +378,6 @@ def test_post_rooms_roomid_agui_threadid_runid_w_low_bandwidth(
         thread_id,
         run_id,
         messages,
-        params={"low_bandwidth": "true"},
     )
 
     assert events[-1]["type"] == "RUN_FINISHED"

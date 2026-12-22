@@ -1964,7 +1964,6 @@ async def test_post_room_agui_thread_id_run_id_w_bogus_ids(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("w_low_bandwidth", [False, True])
 @pytest.mark.parametrize("w_run_input_fixup", [False, True])
 @pytest.mark.parametrize(
     "ari_side_effect, expectation",
@@ -2008,7 +2007,6 @@ async def test_post_room_agui_thread_id_run_id_streaming(
     ari_side_effect,
     expectation,
     w_run_input_fixup,
-    w_low_bandwidth,
 ):
     USER_PROFILE = models.UserProfile(**AUTH_USER)
     agent = object()
@@ -2059,10 +2057,6 @@ async def test_post_room_agui_thread_id_run_id_streaming(
         },
     )
     wpm.return_value = history_input
-    if w_low_bandwidth:
-        base_run_input = history_input
-    else:
-        base_run_input = run_input
 
     fixed_up_fp = object()
     fixed_up = agui_core.RunAgentInput(
@@ -2082,7 +2076,7 @@ async def test_post_room_agui_thread_id_run_id_streaming(
         patched_run_input_fixups.append(faux_run_input_fixup)
         exp_run_input = fixed_up
     else:
-        exp_run_input = base_run_input
+        exp_run_input = history_input
 
     aga.from_request = mock.AsyncMock()
     exp_adapter = aga.from_request.return_value
@@ -2107,22 +2101,18 @@ async def test_post_room_agui_thread_id_run_id_streaming(
             room_id=TEST_ROOM_ID,
             thread_id=TEST_THREAD_ID_UUID,
             run_id=TEST_RUN_ID_UUID,
-            low_bandwidth=w_low_bandwidth,
             the_installation=the_installation,
             the_room_authz=the_room_authz,
             the_user_claims=THE_USER_CLAIMS,
             the_logger=the_logger,
         )
 
-    if w_low_bandwidth:
-        wpm.assert_awaited_once_with(
-            run_input,
-            sqla_engine=sqla_engine,
-            user_name=USER_NAME,
-            room_id=TEST_ROOM_ID,
-        )
-    else:
-        wpm.assert_not_awaited()
+    wpm.assert_awaited_once_with(
+        run_input,
+        sqla_engine=sqla_engine,
+        user_name=USER_NAME,
+        room_id=TEST_ROOM_ID,
+    )
 
     if expected is None:
         assert found is frsr.return_value
@@ -2194,7 +2184,7 @@ async def test_post_room_agui_thread_id_run_id_streaming(
         the_installation.get_agent_deps_for_room.assert_called_once_with(
             room_id=TEST_ROOM_ID,
             user=USER_PROFILE,
-            run_agent_input=base_run_input,  # called before fixups
+            run_agent_input=history_input,  # called before fixups
             thread_persistence_engine=request.state.threads_engine,
             the_logger=the_logger,
         )
@@ -2233,7 +2223,7 @@ async def test_post_room_agui_thread_id_run_id_streaming(
                 the_installation.get_room_config.return_value,
             )
             faux_run_input_fixup.assert_called_once_with(
-                run_input=base_run_input,
+                run_input=history_input,
                 request=request,
                 agent_deps=exp_deps,
             )
