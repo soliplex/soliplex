@@ -735,17 +735,17 @@ class ThreadStorage(agui.ThreadStorage):
     ) -> list[agui_core.Message]:
         """Return the messages of the given run's parent run
 
-        Replaying the parent's input messages, then its events, yields
-        the messages.
+        The returned messages consist of the parent's own input messages,
+        plus messages synthesized from its events.  If parent run has not
+        finished, returns only its input messages.
 
-        Returns an empty list when the run has no parent.
+        Returns an empty list when the run has no parent, or when the
+        parent was never started.
 
         Raises:
 
         - 'agui.UnknownThread' / 'agui.ThreadRoomMismatch' /
           'agui.UnknownRun' if the run cannot be found.
-
-        - 'agui.ParentRunNotFinished' if the parent run has not finished.
         """
         async with self.session as session:
             run = await self._find_thread_run(
@@ -761,16 +761,19 @@ class ThreadStorage(agui.ThreadStorage):
             if parent is None:
                 return []
 
-            if await parent.awaitable_attrs.finished is None:
-                raise agui.ParentRunNotFinished(parent.run_id)
-
             rai = await parent.awaitable_attrs.run_agent_input
-            esp = agui_parser.EventStreamParser(rai.to_agui_model())
 
-            for event in await parent.list_events():
-                esp(event)
+            if await parent.awaitable_attrs.finished is None:
+                # Incomplete run: return actual saved message history,
+                # without synthesizing new messages from events.
+                return rai.messages if rai is not None else []
+            else:
+                esp = agui_parser.EventStreamParser(rai.to_agui_model())
 
-        return esp.as_run_agent_input.messages
+                for event in await parent.list_events():
+                    esp(event)
+
+                return esp.as_run_agent_input.messages
 
     async def add_run_input(
         self,

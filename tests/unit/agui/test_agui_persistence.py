@@ -3158,6 +3158,20 @@ async def test_threadstorage_get_parent_messages_w_unfinished_parent_run(
             prompt_id="user-1",
             prompt="parent prompt",
         )
+
+        # Give the unfinished parent a partial history
+        for event in _history_run_events(
+            message_id="reply-1",
+            reply="earlier reply",
+        ):
+            await ts.save_single_event(
+                user_name=USER_NAME,
+                room_id=ROOM_ID,
+                thread_id=thread_id,
+                run_id=parent_id,
+                event=event,
+            )
+
         run = await ts.new_run(
             user_name=USER_NAME,
             room_id=ROOM_ID,
@@ -3166,12 +3180,46 @@ async def test_threadstorage_get_parent_messages_w_unfinished_parent_run(
         )
     run_id = await run.awaitable_attrs.run_id
 
-    with pytest.raises(agui.ParentRunNotFinished) as exc_info:
-        await ts.get_parent_messages(
+    found = await ts.get_parent_messages(
+        user_name=USER_NAME,
+        room_id=ROOM_ID,
+        thread_id=thread_id,
+        run_id=run_id,
+    )
+
+    assert _message_tuples(found) == [
+        ("user-1", "user", "parent prompt"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_threadstorage_get_parent_messages_w_never_started_parent_run(
+    the_async_session,
+    unit_of_work,
+):
+    ts = agui_persistence.ThreadStorage(the_async_session)
+    async with unit_of_work():
+        thread = await ts.new_thread(
+            user_name=USER_NAME,
+            email=EMAIL,
+            room_id=ROOM_ID,
+        )
+        thread_id = await thread.awaitable_attrs.thread_id
+        (parent,) = await thread.list_runs()
+        parent_id = await parent.awaitable_attrs.run_id
+        run = await ts.new_run(
             user_name=USER_NAME,
             room_id=ROOM_ID,
             thread_id=thread_id,
-            run_id=run_id,
+            parent_run_id=parent_id,
         )
+    run_id = await run.awaitable_attrs.run_id
 
-    assert exc_info.value.parent_run_id == parent_id
+    found = await ts.get_parent_messages(
+        user_name=USER_NAME,
+        room_id=ROOM_ID,
+        thread_id=thread_id,
+        run_id=run_id,
+    )
+
+    assert _message_tuples(found) == []

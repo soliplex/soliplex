@@ -1870,10 +1870,6 @@ async def test__with_parent_messages_wo_parent_messages(
     [
         (UNKNOWN_THREAD, raises_httpexc(code=404, match="Unknown thread")),
         (UNKNOWN_RUN, raises_httpexc(code=404, match="Unknown run")),
-        (
-            agui.ParentRunNotFinished(TEST_RUN_ID_STR),
-            raises_httpexc(code=409, match="Parent run not finished"),
-        ),
     ],
 )
 async def test__with_parent_messages_w_error(

@@ -75,17 +75,6 @@ class MissingParentRun(AGUI_Exception):
         )
 
 
-class ParentRunNotFinished(AGUI_Exception):
-    status_code = 409
-
-    def __init__(self, parent_run_id: str):  # pragma: NO COVER
-        self.parent_run_id = parent_run_id
-        super().__init__(
-            f"Parent run not finished: UUID {parent_run_id}; "
-            f"its messages are not yet complete"
-        )
-
-
 class RunAlreadyStarted(AGUI_Exception):
     def __init__(
         self,
