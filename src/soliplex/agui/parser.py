@@ -285,6 +285,13 @@ class EventStreamParser:
         self.state = value.state
         self.messages[:] = value.messages
         self.messages_by_id = {msg.id: msg for msg in value.messages}
+        tool_call_ids = []
+
+        for msg in value.messages:
+            if isinstance(msg, agui_core.AssistantMessage):
+                tool_call_ids += [tc.id for tc in msg.tool_calls or ()]
+
+        self.completed_tool_calls = set(tool_call_ids)
 
     @property
     def the_run(self) -> agui.Run:

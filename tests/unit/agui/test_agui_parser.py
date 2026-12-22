@@ -42,6 +42,26 @@ TEXT_REPLY_MESSAGE = agui_core.AssistantMessage(
     content=TEXT_REPLY_TEXT,
 )
 
+TOOL_CALL_ID = "tc-456"
+TOOL_CALL_FUNCTION = "test-tool"
+TOOL_CALL_ARGS = "foo=1"
+
+TOOL_CALL = agui_core.ToolCall(
+    id=TOOL_CALL_ID,
+    function=agui_core.FunctionCall(
+        name=TOOL_CALL_FUNCTION,
+        arguments=TOOL_CALL_ARGS,
+    ),
+)
+
+W_TOOL_CALL_REPLY_MSG_ID = "answer-w-tool-call"
+W_TOOL_CALL_REPLY_TEXT = "You rang?"
+W_TOOL_CALL_REPLY_MESSAGE = agui_core.AssistantMessage(
+    id=W_TOOL_CALL_REPLY_MSG_ID,
+    content=W_TOOL_CALL_REPLY_TEXT,
+    tool_calls=[TOOL_CALL],
+)
+
 ACTIVITY_MESSAGE_ID = "activity-1"
 ACTIVITY_TYPE = "test-one"
 ACTIVITY_STATE = {"foo": "foo"}
@@ -58,18 +78,6 @@ OTHER_ACTIVITY_MESSAGE = agui_core.ActivityMessage(
     id=OTHER_ACTIVITY_MESSAGE_ID,
     activity_type=OTHER_ACTIVITY_TYPE,
     content=OTHER_ACTIVITY_STATE,
-)
-
-TOOL_CALL_ID = "tc-456"
-TOOL_CALL_FUNCTION = "test-tool"
-TOOL_CALL_ARGS = "foo=1"
-
-TOOL_CALL = agui_core.ToolCall(
-    id=TOOL_CALL_ID,
-    function=agui_core.FunctionCall(
-        name=TOOL_CALL_FUNCTION,
-        arguments=TOOL_CALL_ARGS,
-    ),
 )
 
 TOOL_CALL_RESULT_MESSAGE_ID = "tooled-ya"
@@ -106,6 +114,19 @@ W_PROMPT_AGUI_RUN_INPUT = agui_core.RunAgentInput(
     state={},
     messages=[
         SYSTEM_PROMPT_MESSAGE,
+    ],
+    tools=[],
+    context=[],
+    forwarded_props=None,
+)
+
+W_APPROVAL_RESUME_RUN_INPUT = agui_core.RunAgentInput(
+    thread_id=TEST_THREAD_ID,
+    run_id=TEST_RUN_ID,
+    state={},
+    messages=[
+        TEXT_REPLY_MESSAGE,
+        W_TOOL_CALL_REPLY_MESSAGE,
     ],
     tools=[],
     context=[],
@@ -308,14 +329,15 @@ def test_esp_ctor_wo_run_input(run, w_run):
 
 
 @pytest.mark.parametrize(
-    "run_input",
+    "run_input, exp_tc_ids",
     [
-        EMPTY_AGUI_RUN_INPUT,
-        W_STATE_AGUI_RUN_INPUT,
-        W_PROMPT_AGUI_RUN_INPUT,
+        (EMPTY_AGUI_RUN_INPUT, ()),
+        (W_STATE_AGUI_RUN_INPUT, ()),
+        (W_PROMPT_AGUI_RUN_INPUT, ()),
+        (W_APPROVAL_RESUME_RUN_INPUT, (TOOL_CALL_ID,)),
     ],
 )
-def test_esp_ctor_w_run_input(run_input):
+def test_esp_ctor_w_run_input(run_input, exp_tc_ids):
     esp = agui_parser.EventStreamParser(run_input)
 
     assert esp.run_input is run_input
@@ -330,7 +352,7 @@ def test_esp_ctor_w_run_input(run_input):
     assert esp.messages == run_input.messages
     assert esp.messages_by_id == {msg.id: msg for msg in run_input.messages}
     assert esp.active_tool_calls == {}
-    assert esp.completed_tool_calls == set()
+    assert esp.completed_tool_calls == set(exp_tc_ids)
 
 
 def test_esp_run_input_setter_w_already():
