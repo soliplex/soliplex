@@ -3647,7 +3647,7 @@ wheels = [
 
 [[package]]
 name = "soliplex"
-version = "0.97.dev0"
+version = "0.97"
 source = { editable = "." }
 dependencies = [
     { name = "ag-ui-protocol" },
